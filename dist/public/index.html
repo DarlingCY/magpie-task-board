@@ -36,14 +36,6 @@
           <nav id="project-list" class="project-list" aria-label="项目"></nav>
         </div>
 
-        <div class="rail-section rail-tasks">
-          <div class="rail-label">
-            <span>任务</span>
-            <span id="task-index-count" class="rail-count">0</span>
-          </div>
-          <div id="task-index" class="task-index" aria-label="任务"></div>
-        </div>
-
         <div class="rail-foot">
           <button
             id="settings"
@@ -72,27 +64,6 @@
       </aside>
 
       <main class="main">
-        <header class="topline">
-          <div class="crumbs">
-            <span id="crumb-workspace" class="crumb-muted">工作区</span>
-            <span class="crumb-sep" aria-hidden="true">/</span>
-            <strong id="crumb-project">看板</strong>
-          </div>
-          <div class="topline-actions">
-            <button id="refresh" class="btn ghost" type="button">刷新</button>
-            <button id="new-task" class="btn primary" type="button">
-              + 新建任务
-            </button>
-          </div>
-        </header>
-
-        <div class="viewbar">
-          <span class="viewtab">看板</span>
-          <span id="board-count" class="viewcount"></span>
-          <span class="grow"></span>
-          <span id="board-path" class="board-path">TaskBoard.md</span>
-        </div>
-
         <section class="page">
           <section id="empty-board" class="empty-board" hidden>
             <div class="empty-mark" aria-hidden="true">▤</div>

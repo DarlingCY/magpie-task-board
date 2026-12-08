@@ -98,22 +98,12 @@ function formatDate(iso, withTime = false) {
     : date.toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
 }
 
-function relativeBoardPath(project) {
-  return project.id === "." ? "TaskBoard.md" : `${project.id}/TaskBoard.md`;
-}
-
 async function refreshProjects() {
   const data = await api("/api/projects");
   state.root = data.root ?? "";
   state.projects = data.projects;
   $("#new-project").disabled = !state.root;
-  renderWorkspaceName();
   renderProjectOptions();
-}
-
-function renderWorkspaceName() {
-  const name = basename(state.root) || "未选择工作区";
-  $("#crumb-workspace").textContent = name;
 }
 
 function renderProjectOptions() {
@@ -200,22 +190,11 @@ function ensureProjectOption(project) {
 function renderHeader() {
   const board = state.board;
   if (!board) return;
-  const path = relativeBoardPath(board.project);
-  $("#board-path").textContent = path;
-  $("#board-path").title = board.boardPath;
-  $("#crumb-project").textContent = board.exists ? board.project.name : "新看板";
-  $("#new-task").disabled = !board.exists;
   $("#empty-board").hidden = board.exists;
   $("#board").hidden = !board.exists;
-
-  const counts = board.project.counts;
-  $("#board-count").textContent = counts.total
-    ? `${counts.total} 个任务`
-    : "暂无任务";
 }
 
 function renderBoard() {
-  renderTaskIndex();
   const container = $("#board");
   const board = state.board;
   if (!board || !board.exists) {
@@ -223,58 +202,6 @@ function renderBoard() {
     return;
   }
   container.replaceChildren(...board.columns.map(renderColumn));
-}
-
-function renderTaskIndex() {
-  const list = $("#task-index");
-  const count = $("#task-index-count");
-  list.replaceChildren();
-
-  const columns = state.board?.columns ?? [];
-  const rows = columns.flatMap((column) =>
-    column.tasks.map((task) => ({ task, status: column.status })),
-  );
-  count.textContent = String(rows.length);
-
-  if (rows.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "task-empty";
-    empty.textContent = state.board?.exists ? "暂无任务" : "暂无看板";
-    list.append(empty);
-    return;
-  }
-
-  for (const { task, status } of rows) {
-    const row = document.createElement("button");
-    row.type = "button";
-    row.className = "task-row";
-    row.dataset.taskId = task.id;
-    row.title = task.title;
-
-    const dot = document.createElement("span");
-    dot.className = "task-dot";
-    dot.dataset.status = status;
-    dot.setAttribute("aria-hidden", "true");
-
-    const title = document.createElement("span");
-    title.className = "task-title";
-    title.textContent = task.title;
-    row.append(dot, title);
-
-    if (task.priority !== "none") {
-      const priority = document.createElement("span");
-      priority.className = "task-prio";
-      priority.dataset.priority = task.priority;
-      priority.title = `优先级：${PRIORITY_LABELS[task.priority] ?? task.priority}`;
-      row.append(priority);
-    }
-
-    row.addEventListener("click", () => {
-      const current = findTask(task.id);
-      if (current) openTaskDialog(current);
-    });
-    list.append(row);
-  }
 }
 
 function renderColumn(column) {
@@ -724,16 +651,7 @@ function bindEvents() {
     event.preventDefault();
     openTaskDialog(null, add.dataset.addStatus);
   });
-  $("#new-task").addEventListener("click", () => {
-    if (state.board?.exists) openTaskDialog(null);
-    else showToast("请先创建看板", true);
-  });
   $("#new-project").addEventListener("click", openProjectDialog);
-  $("#refresh").addEventListener("click", () => {
-    refreshBoard()
-      .then(() => showToast("已刷新"))
-      .catch((error) => showToast(error.message, true));
-  });
   $("#create-root-board").addEventListener("click", createWorkspaceBoard);
   $("#task-form").addEventListener("submit", saveTask);
   $("#delete-task").addEventListener("click", deleteCurrentTask);
@@ -777,11 +695,8 @@ async function init() {
   try {
     const workspace = await api("/api/workspace");
     state.root = workspace.root ?? "";
-    renderWorkspaceName();
     if (!workspace.configured) {
-      $("#board-path").textContent = "未选择工作区";
       renderProjectOptions();
-      renderTaskIndex();
       openWorkspaceDialog();
       return;
     }
