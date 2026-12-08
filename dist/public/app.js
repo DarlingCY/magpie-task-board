@@ -319,13 +319,17 @@ function renderCard(task) {
   taskId.textContent = task.id;
   taskId.title = task.id;
   card.dataset.priority = task.priority;
-  card.setAttribute("aria-label", `${task.title} — 打开任务`);
+  const priorityLabel = PRIORITY_LABELS[task.priority] ?? task.priority;
+  card.setAttribute(
+    "aria-label",
+    `${task.title}${task.priority === "none" ? "" : `，优先级${priorityLabel}`} — 打开任务`,
+  );
 
   const priority = card.querySelector(".priority-chip");
   if (task.priority !== "none") {
     priority.hidden = false;
     priority.dataset.priority = task.priority;
-    priority.textContent = PRIORITY_LABELS[task.priority] ?? task.priority;
+    priority.title = `优先级：${priorityLabel}`;
   }
 
   const comments = card.querySelector(".comment-count");

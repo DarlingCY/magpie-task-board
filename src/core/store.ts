@@ -14,7 +14,7 @@ import {
   type TaskStatus,
 } from "./types.ts";
 import { BOARD_FILE_NAME, createEmptyBoard, parseBoard, serializeBoard } from "./markdown.ts";
-import { commentIdFor, newTaskId, oneLine } from "./ids.ts";
+import { commentIdFor, oneLine } from "./ids.ts";
 
 const LOCK_NAME = ".taskboard.lock";
 const LOCK_STALE_MS = 30_000;
@@ -314,10 +314,12 @@ export class BoardStore {
   }
 
   #uniqueTaskId(board: Board): string {
-    const used = new Set(board.tasks.map((task) => task.id));
-    let id = newTaskId();
-    while (used.has(id)) id = newTaskId();
-    return id;
+    let max = 0;
+    for (const task of board.tasks) {
+      const match = /^TASK-(\d+)$/.exec(task.id);
+      if (match) max = Math.max(max, Number(match[1]));
+    }
+    return `TASK-${max + 1}`;
   }
 }
 

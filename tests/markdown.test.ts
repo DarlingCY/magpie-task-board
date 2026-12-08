@@ -88,14 +88,17 @@ More text.
 `;
     const first = parseBoard(source, { now: NOW });
     const second = parseBoard(source, { now: NOW });
-    expect(first.tasks[0]!.id).toBe(second.tasks[0]!.id);
-    expect(first.tasks[0]!.id).toMatch(/^t_[0-9a-f]{8}$/);
-    expect(first.tasks[1]!.id).toBe("t_custom");
+    expect(first.tasks[0]!.id).toBe("TASK-1");
+    expect(second.tasks[0]!.id).toBe("TASK-1");
+    expect(first.tasks[1]!.id).toBe("TASK-2");
+    expect(
+      parseBoard(serializeBoard(first), { now: NOW }).tasks.map((task) => task.id),
+    ).toEqual(["TASK-1", "TASK-2"]);
     expect(first.tasks[1]!.extra).toEqual({ estimate: "2d" });
     expect(serializeBoard(first)).toContain("- estimate: 2d");
   });
 
-  test("deduplicates repeated ids and keeps comment text that starts with bold", () => {
+  test("renumbers repeated ids and keeps comment text that starts with bold", () => {
     const source = `## Todo
 
 ### One
@@ -109,7 +112,7 @@ More text.
 - id: t_same
 `;
     const board = parseBoard(source, { now: NOW });
-    expect(board.tasks.map((task) => task.id)).toEqual(["t_same", "t_same-2"]);
+    expect(board.tasks.map((task) => task.id)).toEqual(["TASK-1", "TASK-2"]);
     expect(board.tasks[0]!.comments[0]!.createdAt).toBe(NOW);
     expect(board.tasks[0]!.comments[0]!.body).toBe("**important** this is not a timestamp");
     expect(board.tasks[0]!.comments[1]!.createdAt).toBe("2026-12-01T10:00:00.000Z");

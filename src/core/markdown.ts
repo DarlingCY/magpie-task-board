@@ -1,4 +1,4 @@
-import { commentIdFor, hashId, normalizePriority, normalizeStatusHeading, oneLine, stripWrapping } from "./ids.ts";
+import { commentIdFor, normalizePriority, normalizeStatusHeading, oneLine, stripWrapping } from "./ids.ts";
 import {
   STATUS_LABELS,
   TASK_STATUSES,
@@ -57,17 +57,14 @@ export function parseBoard(source: string, options: ParseOptions = {}): Board {
 
   let title: string | null = null;
   const intro: string[] = [];
-  const tasks: Task[] = [];
-  const rawTasks: RawTask[] = [];
-  const usedTaskIds = new Set<string>();
+  const rawTasks: Array<{ raw: RawTask; status: TaskStatus }> = [];
   let column: TaskStatus | null = null;
   let current: RawTask | null = null;
   let sawColumn = false;
 
   const finishTask = () => {
     if (!current) return;
-    const task = materializeTask(current, column ?? "todo", now, usedTaskIds);
-    tasks.push(task);
+    rawTasks.push({ raw: current, status: column ?? "todo" });
     current = null;
   };
 
@@ -178,27 +175,49 @@ export function parseBoard(source: string, options: ParseOptions = {}): Board {
   return {
     title: title ?? DEFAULT_TITLE,
     intro: trimBlankLines(intro).join("\n"),
-    tasks,
+    tasks: materializeTasks(rawTasks, now),
   };
+}
+
+const TASK_ID = /^TASK-(\d+)$/;
+
+function materializeTasks(
+  rawTasks: Array<{ raw: RawTask; status: TaskStatus }>,
+  now: string,
+): Task[] {
+  const used = new Set<number>();
+  const ids = new Array<string>(rawTasks.length);
+  const pending: number[] = [];
+  rawTasks.forEach(({ raw }, index) => {
+    const match = TASK_ID.exec(raw.meta.get("id")?.trim() ?? "");
+    const number = match ? Number(match[1]) : NaN;
+    if (!match || !Number.isSafeInteger(number) || number < 1 || used.has(number)) {
+      pending.push(index);
+      return;
+    }
+    used.add(number);
+    ids[index] = `TASK-${number}`;
+  });
+  let next = 1;
+  for (const index of pending) {
+    while (used.has(next)) next += 1;
+    used.add(next);
+    ids[index] = `TASK-${next}`;
+  }
+  return rawTasks.map(({ raw, status }, index) =>
+    materializeTask(raw, status, now, ids[index]!),
+  );
 }
 
 function materializeTask(
   raw: RawTask,
   status: TaskStatus,
   now: string,
-  usedIds: Set<string>,
+  id: string,
 ): Task {
   const createdAt = raw.meta.get("created") || now;
   const updatedAt = raw.meta.get("updated") || createdAt;
   const priority: TaskPriority = normalizePriority(raw.meta.get("priority") ?? "none");
-
-  let id = raw.meta.get("id")?.trim() || `t_${hashId(`${raw.title}\n${raw.body.join("\n")}`)}`;
-  if (usedIds.has(id)) {
-    let suffix = 2;
-    while (usedIds.has(`${id}-${suffix}`)) suffix += 1;
-    id = `${id}-${suffix}`;
-  }
-  usedIds.add(id);
 
   const usedCommentIds = new Set<string>();
   const comments: Comment[] = [];

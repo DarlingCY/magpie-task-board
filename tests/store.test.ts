@@ -38,6 +38,11 @@ describe("BoardStore", () => {
     });
     const second = await store.createTask({ title: "Second" });
     const third = await store.createTask({ title: "Third" });
+    expect([first.id, second.id, third.id]).toEqual([
+      "TASK-1",
+      "TASK-2",
+      "TASK-3",
+    ]);
 
     await store.updateTask(second.id, {
       title: "Second edited",
@@ -63,6 +68,25 @@ describe("BoardStore", () => {
     const raw = await readFile(store.filePath, "utf8");
     expect(raw).toContain("## Done");
     expect(raw).not.toContain("Third");
+  });
+
+  test("numbers each board from TASK-1 and migrates legacy ids", async () => {
+    const store = await makeStore();
+    expect((await store.createTask({ title: "First" })).id).toBe("TASK-1");
+    const other = await makeStore();
+    expect((await other.createTask({ title: "Other" })).id).toBe("TASK-1");
+
+    await writeFile(
+      store.filePath,
+      "# Legacy\n\n## To Do\n\n### Old\n- id: t_legacy1\n- created: 2026-12-01T00:00:00.000Z\n- updated: 2026-12-01T00:00:00.000Z\n",
+      "utf8",
+    );
+    const board = await store.read();
+    expect(board.tasks[0]!.id).toBe("TASK-1");
+    await store.updateTask("TASK-1", { title: "Old edited" });
+    const text = await readFile(store.filePath, "utf8");
+    expect(text).toContain("- id: `TASK-1`");
+    expect(text).not.toContain("t_legacy1");
   });
 
   test("adds comments with ids that survive a re-read and can be deleted", async () => {
@@ -108,6 +132,7 @@ describe("BoardStore", () => {
     expect(board.title).toBe("Hand Made");
     expect(board.intro).toBe("Keep this note.");
     expect(board.tasks.map((task) => task.title)).toEqual(["Existing", "Added"]);
+    expect(board.tasks.map((task) => task.id)).toEqual(["TASK-1", "TASK-2"]);
     expect(board.tasks[0]!.description).toBe("Body text.");
   });
 

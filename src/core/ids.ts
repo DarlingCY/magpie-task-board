@@ -13,9 +13,6 @@ export function hashId(seed: string): string {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
-export function newTaskId(): string {
-  return `t_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
-}
 
 export function commentIdFor(
   taskId: string,

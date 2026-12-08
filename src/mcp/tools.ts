@@ -136,7 +136,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
         type: "object",
         properties: {
           project: PROJECT_SCHEMA,
-          taskId: { type: "string", description: "Task id, e.g. t_1a2b3c4d5e." },
+          taskId: { type: "string", description: "Task id, e.g. TASK-1." },
           title: { type: "string" },
           description: { type: "string" },
           status: { type: "string", enum: [...TASK_STATUSES] },

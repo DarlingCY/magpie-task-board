@@ -248,7 +248,7 @@ Optional intro notes stay above the first column.
 ## To Do
 
 ### Write the launch post
-- id: `t_d62a59a99b`
+- id: `TASK-1`
 - priority: high
 - created: 2026-12-08T05:36:07.859Z
 - updated: 2026-12-08T05:37:26.785Z
@@ -268,7 +268,9 @@ Short post for the changelog.
 Column headings are authoritative: `## To Do`, `## In Progress`, and
 `## Done` (aliases `Todo`, `Doing`, `WIP`, `Completed` are accepted). New tasks
 default to To Do. `id`, `created`, and `updated` are written automatically;
-`priority` is optional. Unknown metadata lines such as
+IDs are `TASK-1`, `TASK-2`, … and restart at 1 for every board; a board
+without TASK ids is renumbered on its next write. `priority` is optional.
+Unknown metadata lines such as
 `- estimate: 2d` are preserved.
 
 Comments are list items under `#### Comments`, with an ISO timestamp in bold

@@ -459,28 +459,46 @@ code {
 }
 
 .priority-chip {
-  margin-left: auto;
-  padding: 0 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 16px;
-  text-transform: capitalize;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 13px;
+}
+
+.priority-chip i {
+  width: 3px;
+  border-radius: 1px;
+  background: var(--line);
+}
+
+.priority-chip i:nth-child(1) {
+  height: 5px;
+}
+
+.priority-chip i:nth-child(2) {
+  height: 9px;
+}
+
+.priority-chip i:nth-child(3) {
+  height: 13px;
 }
 
 .priority-chip[data-priority="low"] {
-  background: var(--pill);
-  color: var(--muted);
+  --priority: var(--green);
 }
 
 .priority-chip[data-priority="medium"] {
-  background: var(--amber-soft);
-  color: var(--amber);
+  --priority: var(--amber);
 }
 
 .priority-chip[data-priority="high"] {
-  background: var(--red-soft);
-  color: var(--red);
+  --priority: var(--red);
+}
+
+.priority-chip[data-priority="low"] i:nth-child(-n + 1),
+.priority-chip[data-priority="medium"] i:nth-child(-n + 2),
+.priority-chip[data-priority="high"] i:nth-child(-n + 3) {
+  background: var(--priority);
 }
 
 .card-title {

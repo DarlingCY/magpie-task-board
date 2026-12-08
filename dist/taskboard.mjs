@@ -137,9 +137,6 @@ function hashId(seed) {
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
-function newTaskId() {
-  return `t_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
-}
 function commentIdFor(taskId, index, createdAt, body) {
   return `c_${hashId(`${taskId}
 ${index}
@@ -209,17 +206,14 @@ function parseBoard(source, options = {}) {
 `);
   let title = null;
   const intro = [];
-  const tasks = [];
   const rawTasks = [];
-  const usedTaskIds = new Set;
   let column = null;
   let current = null;
   let sawColumn = false;
   const finishTask = () => {
     if (!current)
       return;
-    const task = materializeTask(current, column ?? "todo", now, usedTaskIds);
-    tasks.push(task);
+    rawTasks.push({ raw: current, status: column ?? "todo" });
     current = null;
   };
   for (const line of lines) {
@@ -322,23 +316,37 @@ function parseBoard(source, options = {}) {
     title: title ?? DEFAULT_TITLE,
     intro: trimBlankLines(intro).join(`
 `),
-    tasks
+    tasks: materializeTasks(rawTasks, now)
   };
 }
-function materializeTask(raw, status, now, usedIds) {
+var TASK_ID = /^TASK-(\d+)$/;
+function materializeTasks(rawTasks, now) {
+  const used = new Set;
+  const ids = new Array(rawTasks.length);
+  const pending = [];
+  rawTasks.forEach(({ raw }, index) => {
+    const match = TASK_ID.exec(raw.meta.get("id")?.trim() ?? "");
+    const number = match ? Number(match[1]) : NaN;
+    if (!match || !Number.isSafeInteger(number) || number < 1 || used.has(number)) {
+      pending.push(index);
+      return;
+    }
+    used.add(number);
+    ids[index] = `TASK-${number}`;
+  });
+  let next = 1;
+  for (const index of pending) {
+    while (used.has(next))
+      next += 1;
+    used.add(next);
+    ids[index] = `TASK-${next}`;
+  }
+  return rawTasks.map(({ raw, status }, index) => materializeTask(raw, status, now, ids[index]));
+}
+function materializeTask(raw, status, now, id) {
   const createdAt = raw.meta.get("created") || now;
   const updatedAt = raw.meta.get("updated") || createdAt;
   const priority = normalizePriority(raw.meta.get("priority") ?? "none");
-  let id = raw.meta.get("id")?.trim() || `t_${hashId(`${raw.title}
-${raw.body.join(`
-`)}`)}`;
-  if (usedIds.has(id)) {
-    let suffix = 2;
-    while (usedIds.has(`${id}-${suffix}`))
-      suffix += 1;
-    id = `${id}-${suffix}`;
-  }
-  usedIds.add(id);
   const usedCommentIds = new Set;
   const comments = [];
   raw.comments.forEach((item, index) => {
@@ -694,11 +702,13 @@ class BoardStore {
     return basename(this.directory) || DEFAULT_TITLE2;
   }
   #uniqueTaskId(board) {
-    const used = new Set(board.tasks.map((task) => task.id));
-    let id = newTaskId();
-    while (used.has(id))
-      id = newTaskId();
-    return id;
+    let max = 0;
+    for (const task of board.tasks) {
+      const match = /^TASK-(\d+)$/.exec(task.id);
+      if (match)
+        max = Math.max(max, Number(match[1]));
+    }
+    return `TASK-${max + 1}`;
   }
 }
 function findTask(board, taskId) {
@@ -1145,7 +1155,7 @@ function createTools(service) {
         type: "object",
         properties: {
           project: PROJECT_SCHEMA,
-          taskId: { type: "string", description: "Task id, e.g. t_1a2b3c4d5e." },
+          taskId: { type: "string", description: "Task id, e.g. TASK-1." },
           title: { type: "string" },
           description: { type: "string" },
           status: { type: "string", enum: [...TASK_STATUSES] },
