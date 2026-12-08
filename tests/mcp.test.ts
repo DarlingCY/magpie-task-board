@@ -99,7 +99,6 @@ describe("MCP protocol", () => {
       title: "Ship the board",
       description: "First pass",
       priority: "high",
-      tags: ["ui"],
     });
     expect(created.isError).toBe(false);
     const task = created.data as Task;
@@ -123,10 +122,8 @@ describe("MCP protocol", () => {
       taskId: task.id,
       title: "Ship the board today",
       priority: "medium",
-      tags: ["ui", "release"],
     });
     expect((updated.data as Task).title).toBe("Ship the board today");
-    expect((updated.data as Task).tags).toEqual(["ui", "release"]);
 
     const board = await callTool(handler, "get_board");
     const view = board.data as BoardView;

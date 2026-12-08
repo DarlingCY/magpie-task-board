@@ -17,7 +17,6 @@ Notes for the team.
 ### Write docs
 - id: \`t_0001\`
 - priority: high
-- tags: docs, urgent
 - created: 2026-12-01T08:00:00.000Z
 - updated: 2026-12-02T09:30:00.000Z
 
@@ -59,7 +58,6 @@ describe("TaskBoard.md format", () => {
     const docs = board.tasks[0]!;
     expect(docs.title).toBe("Write docs");
     expect(docs.priority).toBe("high");
-    expect(docs.tags).toEqual(["docs", "urgent"]);
     expect(docs.description).toBe("Explain the public API.");
     expect(docs.comments).toHaveLength(2);
     expect(docs.comments[0]!.body).toBe("Looks good\nPlease add examples.");

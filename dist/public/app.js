@@ -78,13 +78,6 @@ function basename(path) {
   return parts.at(-1) ?? "";
 }
 
-function splitTags(value) {
-  return value
-    .split(",")
-    .map((tag) => tag.trim())
-    .filter(Boolean);
-}
-
 function formatDate(iso, withTime = false) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
@@ -308,22 +301,6 @@ function renderCard(task) {
 
   card.querySelector(".card-title").textContent = task.title;
 
-  const description = card.querySelector(".card-description");
-  const preview = task.description.replace(/\s+/g, " ").trim();
-  if (preview) {
-    description.hidden = false;
-    description.textContent =
-      preview.length > 160 ? `${preview.slice(0, 157)}…` : preview;
-  }
-
-  const tags = card.querySelector(".tags");
-  for (const tag of task.tags) {
-    const chip = document.createElement("span");
-    chip.className = "tag";
-    chip.textContent = tag;
-    tags.append(chip);
-  }
-
   const updated = card.querySelector(".card-updated");
   updated.textContent = formatDate(task.updatedAt);
   updated.title = `Updated ${task.updatedAt}`;
@@ -372,7 +349,6 @@ function openTaskDialog(task, defaultStatus = "todo") {
   $("#task-title").value = task?.title ?? "";
   $("#task-status").value = task?.status ?? defaultStatus;
   $("#task-priority").value = task?.priority ?? "none";
-  $("#task-tags").value = task ? task.tags.join(", ") : "";
   $("#task-description").value = task?.description ?? "";
   $("#task-error").hidden = true;
   $("#delete-task").hidden = !task;
@@ -445,13 +421,11 @@ async function refreshAfterMutation() {
 }
 
 function currentTaskPayload() {
-  const tags = splitTags($("#task-tags").value);
   return {
     title: $("#task-title").value.trim(),
     description: $("#task-description").value,
     status: $("#task-status").value,
     priority: $("#task-priority").value,
-    tags,
   };
 }
 

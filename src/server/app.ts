@@ -22,7 +22,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 interface Asset {
-  body: string;
+  body: string | Uint8Array;
   type: string;
 }
 
@@ -313,6 +313,15 @@ async function loadAssets(
     }
     assets.set(route, { body, type });
   }
+  const binary: Array<[string, string, string]> = [
+    ["/fonts/InterVariable.woff2", "fonts/InterVariable.woff2", "font/woff2"],
+  ];
+  for (const [route, file, type] of binary) {
+    assets.set(route, {
+      body: await readFile(new URL(`./public/${file}`, import.meta.url)),
+      type,
+    });
+  }
   return assets;
 }
 
@@ -326,7 +335,9 @@ function serveAsset(
   }
   const asset = assets.get(url.pathname);
   if (!asset) return new Response("Not found", { status: 404 });
-  return new Response(request.method === "HEAD" ? null : asset.body, {
+  // readFile returns a Buffer; it is a valid BodyInit at runtime, but Uint8Array<ArrayBufferLike> is too wide for TS.
+  const body = request.method === "HEAD" ? null : (asset.body as BodyInit);
+  return new Response(body, {
     headers: {
       "content-type": asset.type,
       "cache-control": "no-store",

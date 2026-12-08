@@ -18,10 +18,10 @@ file.
 
 ## Work with tasks
 
-- Read: `get_board` returns the three columns with ids, priority, tags,
-  descriptions, and comments.
+- Read: `get_board` returns the three columns with ids, priority, descriptions,
+  and comments.
 - Add: `create_task` (title required; `status` defaults to `todo`).
-- Edit: `update_task` changes title, description, priority, tags, or status;
+- Edit: `update_task` changes title, description, priority, or status;
   `move_task` changes column and position.
 - Comments: `add_comment`, `delete_comment`.
 - Remove: `delete_task` deletes the task and its comments. Confirm with the user

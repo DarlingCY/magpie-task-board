@@ -24,7 +24,6 @@ export interface Task {
   description: string;
   status: TaskStatus;
   priority: TaskPriority;
-  tags: string[];
   createdAt: string;
   updatedAt: string;
   comments: Comment[];
@@ -75,7 +74,6 @@ export interface NewTaskInput {
   description?: string;
   status?: TaskStatus;
   priority?: TaskPriority;
-  tags?: string[];
 }
 
 export interface TaskPatch {
@@ -83,7 +81,6 @@ export interface TaskPatch {
   description?: string;
   status?: TaskStatus;
   priority?: TaskPriority;
-  tags?: string[];
 }
 
 export type BoardErrorCode =

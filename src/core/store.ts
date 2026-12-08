@@ -99,7 +99,6 @@ export class BoardStore {
         description: normalizeBody(input.description ?? ""),
         status: input.status ?? "todo",
         priority: input.priority ?? "none",
-        tags: normalizeTags(input.tags),
         createdAt: now,
         updatedAt: now,
         comments: [],
@@ -135,7 +134,6 @@ export class BoardStore {
       }
       if (patch.status !== undefined) task.status = patch.status;
       if (patch.priority !== undefined) task.priority = patch.priority;
-      if (patch.tags !== undefined) task.tags = normalizeTags(patch.tags);
       task.updatedAt = this.#now();
       return task;
     }, false);
@@ -327,19 +325,6 @@ function findTask(board: Board, taskId: string): Task {
   const task = board.tasks.find((item) => item.id === taskId);
   if (!task) throw new BoardError("not_found", `Task ${taskId} not found.`);
   return task;
-}
-
-function normalizeTags(tags: string[] | undefined): string[] {
-  if (!tags) return [];
-  const normalized: string[] = [];
-  for (const tag of tags) {
-    if (typeof tag !== "string") {
-      throw new BoardError("invalid", "Tags must be strings.");
-    }
-    const value = tag.trim().replace(/\s+/g, " ");
-    if (value && !normalized.includes(value)) normalized.push(value);
-  }
-  return normalized;
 }
 
 function normalizeBody(value: string): string {

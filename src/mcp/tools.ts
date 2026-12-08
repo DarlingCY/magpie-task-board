@@ -116,7 +116,6 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
           },
           status: { type: "string", enum: [...TASK_STATUSES] },
           priority: { type: "string", enum: [...PRIORITIES] },
-          tags: { type: "array", items: { type: "string" } },
         },
         required: ["title"],
         additionalProperties: false,
@@ -132,7 +131,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "update_task",
       title: "Update a task",
       description:
-        "Edit a task's title, description, status, priority, or tags. Omitted fields stay unchanged.",
+        "Edit a task's title, description, status, or priority. Omitted fields stay unchanged.",
       inputSchema: {
         type: "object",
         properties: {
@@ -142,7 +141,6 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
           description: { type: "string" },
           status: { type: "string", enum: [...TASK_STATUSES] },
           priority: { type: "string", enum: [...PRIORITIES] },
-          tags: { type: "array", items: { type: "string" } },
         },
         required: ["taskId"],
         additionalProperties: false,

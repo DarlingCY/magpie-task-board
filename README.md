@@ -15,12 +15,11 @@ no install-time hook, so each install is one command; both are covered below.
 - **`TaskBoard.md` as the only store.** One board per project, discovered under
   a workspace root (root plus two folders deep).
 - **A task board page in Magpie's sidebar** (Plugins → Task Board), with a
-  left rail (project list plus the current board's tasks in board order), a
-  workspace picker, To Do / In Progress / Done columns, drag and drop,
-  priorities, tags, descriptions, and comments.
+  left rail (project list), a workspace picker, To Do / In Progress / Done
+  columns, drag and drop, priorities, descriptions, and comments.
 - **Magpie's own look.** The page follows the window's light/dark mode and
   accent colour: the launcher passes Magpie's theme tokens, and the page keeps
-  following live theme changes.
+  following live theme changes. UI text is set in Inter (OFL, bundled).
 - **A standalone web board** at `http://127.0.0.1:8787` for use outside Magpie.
 - **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with nine tools:
   list/read/create projects, list/read/create/update/move/delete tasks, and
@@ -225,8 +224,8 @@ uses `--project`, then the root board (`.`).
 | `list_projects` | Discover boards and their task counts |
 | `get_board` | Read one board grouped into the three columns, including comments |
 | `create_project` | Create a project folder with an empty board |
-| `create_task` | Add a task (`title`, `description`, `status`, `priority`, `tags`) |
-| `update_task` | Edit title/description/status/priority/tags |
+| `create_task` | Add a task (`title`, `description`, `status`, `priority`) |
+| `update_task` | Edit title/description/status/priority |
 | `move_task` | Move to a column, optionally at a zero-based position |
 | `delete_task` | Delete a task and its comments |
 | `add_comment` | Append a comment to a task |
@@ -247,7 +246,6 @@ Optional intro notes stay above the first column.
 ### Write the launch post
 - id: `t_d62a59a99b`
 - priority: high
-- tags: docs, launch
 - created: 2026-12-08T05:36:07.859Z
 - updated: 2026-12-08T05:37:26.785Z
 
@@ -266,7 +264,7 @@ Short post for the changelog.
 Column headings are authoritative: `## To Do`, `## In Progress`, and
 `## Done` (aliases `Todo`, `Doing`, `WIP`, `Completed` are accepted). New tasks
 default to To Do. `id`, `created`, and `updated` are written automatically;
-`priority` and `tags` are optional. Unknown metadata lines such as
+`priority` is optional. Unknown metadata lines such as
 `- estimate: 2d` are preserved.
 
 Comments are list items under `#### Comments`, with an ISO timestamp in bold
@@ -335,3 +333,7 @@ web UI, so both surfaces consume and produce identical files.
 ## License
 
 MIT
+
+The page bundles [Inter](https://rsms.me/inter/) under the SIL Open Font
+License 1.1; the license text ships with it at
+`src/server/public/fonts/LICENSE.txt`.

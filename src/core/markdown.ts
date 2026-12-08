@@ -132,7 +132,8 @@ export function parseBoard(source: string, options: ParseOptions = {}): Board {
       if (meta) {
         const key = meta[1]!.trim().toLowerCase();
         const value = stripWrapping(meta[2] ?? "");
-        if (["id", "created", "updated", "priority", "tags", "status"].includes(key)) {
+        if (key === "tags") continue;
+        if (["id", "created", "updated", "priority", "status"].includes(key)) {
           current.meta.set(key, value);
         } else {
           current.extra.set(meta[1]!.trim(), value);
@@ -190,7 +191,6 @@ function materializeTask(
   const createdAt = raw.meta.get("created") || now;
   const updatedAt = raw.meta.get("updated") || createdAt;
   const priority: TaskPriority = normalizePriority(raw.meta.get("priority") ?? "none");
-  const tags = parseTags(raw.meta.get("tags") ?? "");
 
   let id = raw.meta.get("id")?.trim() || `t_${hashId(`${raw.title}\n${raw.body.join("\n")}`)}`;
   if (usedIds.has(id)) {
@@ -236,7 +236,6 @@ function materializeTask(
     description: trimBlankLines(raw.body).join("\n"),
     status,
     priority,
-    tags,
     createdAt,
     updatedAt,
     comments,
@@ -244,14 +243,6 @@ function materializeTask(
   };
 }
 
-function parseTags(value: string): string[] {
-  const tags: string[] = [];
-  for (const part of value.split(",")) {
-    const tag = part.trim();
-    if (tag && !tags.includes(tag)) tags.push(tag);
-  }
-  return tags;
-}
 
 function trimBlankLines(lines: string[]): string[] {
   let start = 0;
@@ -280,7 +271,6 @@ function serializeTask(task: Task): string {
   const lines: string[] = [`### ${oneLine(task.title) || "Untitled task"}`];
   lines.push(`- id: \`${task.id}\``);
   if (task.priority !== "none") lines.push(`- priority: ${task.priority}`);
-  if (task.tags.length > 0) lines.push(`- tags: ${task.tags.join(", ")}`);
   lines.push(`- created: ${task.createdAt}`);
   lines.push(`- updated: ${task.updatedAt}`);
   for (const [key, value] of Object.entries(task.extra)) {

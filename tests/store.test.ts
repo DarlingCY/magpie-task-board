@@ -35,12 +35,9 @@ describe("BoardStore", () => {
       title: "First",
       description: "Line one\nline two",
       priority: "high",
-      tags: ["api", "api", " ui "],
     });
     const second = await store.createTask({ title: "Second" });
     const third = await store.createTask({ title: "Third" });
-
-    expect(first.tags).toEqual(["api", "ui"]);
 
     await store.updateTask(second.id, {
       title: "Second edited",

@@ -81,7 +81,6 @@ describe("HTTP board UI server", () => {
           title: "Draft copy",
           status: "in-progress",
           priority: "medium",
-          tags: ["copy"],
         },
       },
     );

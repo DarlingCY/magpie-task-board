@@ -207,7 +207,9 @@ function parseBoard(source, options = {}) {
       if (meta) {
         const key = meta[1].trim().toLowerCase();
         const value = stripWrapping(meta[2] ?? "");
-        if (["id", "created", "updated", "priority", "tags", "status"].includes(key)) {
+        if (key === "tags")
+          continue;
+        if (["id", "created", "updated", "priority", "status"].includes(key)) {
           current.meta.set(key, value);
         } else {
           current.extra.set(meta[1].trim(), value);
@@ -256,7 +258,6 @@ function materializeTask(raw, status, now, usedIds) {
   const createdAt = raw.meta.get("created") || now;
   const updatedAt = raw.meta.get("updated") || createdAt;
   const priority = normalizePriority(raw.meta.get("priority") ?? "none");
-  const tags = parseTags(raw.meta.get("tags") ?? "");
   let id = raw.meta.get("id")?.trim() || `t_${hashId(`${raw.title}
 ${raw.body.join(`
 `)}`)}`;
@@ -308,21 +309,11 @@ ${raw.body.join(`
 `),
     status,
     priority,
-    tags,
     createdAt,
     updatedAt,
     comments,
     extra: Object.fromEntries(raw.extra)
   };
-}
-function parseTags(value) {
-  const tags = [];
-  for (const part of value.split(",")) {
-    const tag = part.trim();
-    if (tag && !tags.includes(tag))
-      tags.push(tag);
-  }
-  return tags;
 }
 function trimBlankLines(lines) {
   let start = 0;
@@ -358,8 +349,6 @@ function serializeTask(task) {
   lines.push(`- id: \`${task.id}\``);
   if (task.priority !== "none")
     lines.push(`- priority: ${task.priority}`);
-  if (task.tags.length > 0)
-    lines.push(`- tags: ${task.tags.join(", ")}`);
   lines.push(`- created: ${task.createdAt}`);
   lines.push(`- updated: ${task.updatedAt}`);
   for (const [key, value] of Object.entries(task.extra)) {
@@ -456,7 +445,6 @@ class BoardStore {
         description: normalizeBody(input.description ?? ""),
         status: input.status ?? "todo",
         priority: input.priority ?? "none",
-        tags: normalizeTags(input.tags),
         createdAt: now,
         updatedAt: now,
         comments: [],
@@ -491,8 +479,6 @@ class BoardStore {
         task.status = patch.status;
       if (patch.priority !== undefined)
         task.priority = patch.priority;
-      if (patch.tags !== undefined)
-        task.tags = normalizeTags(patch.tags);
       task.updatedAt = this.#now();
       return task;
     }, false);
@@ -649,20 +635,6 @@ function findTask(board, taskId) {
   if (!task)
     throw new BoardError("not_found", `Task ${taskId} not found.`);
   return task;
-}
-function normalizeTags(tags) {
-  if (!tags)
-    return [];
-  const normalized = [];
-  for (const tag of tags) {
-    if (typeof tag !== "string") {
-      throw new BoardError("invalid", "Tags must be strings.");
-    }
-    const value = tag.trim().replace(/\s+/g, " ");
-    if (value && !normalized.includes(value))
-      normalized.push(value);
-  }
-  return normalized;
 }
 function normalizeBody(value) {
   return value.replace(/\r\n?/g, `
@@ -921,14 +893,6 @@ function optionalString(value, field, allowEmpty = false) {
   }
   return value;
 }
-function optionalTags(value) {
-  if (value === undefined || value === null)
-    return;
-  if (!Array.isArray(value) || value.some((tag) => typeof tag !== "string")) {
-    throw new BoardError("invalid", "tags must be an array of strings.");
-  }
-  return value;
-}
 function readNewTaskInput(args) {
   const title = optionalString(args.title, "title");
   if (title === undefined) {
@@ -947,8 +911,7 @@ function readNewTaskInput(args) {
     title,
     description,
     status,
-    priority,
-    tags: optionalTags(args.tags)
+    priority
   };
 }
 function readTaskPatch(args) {
@@ -971,9 +934,6 @@ function readTaskPatch(args) {
     }
     patch.priority = args.priority;
   }
-  const tags = optionalTags(args.tags);
-  if (tags !== undefined)
-    patch.tags = tags;
   if (Object.keys(patch).length === 0) {
     throw new BoardError("invalid", "No task fields to update.");
   }
@@ -1066,8 +1026,7 @@ function createTools(service) {
             description: "Optional Markdown description."
           },
           status: { type: "string", enum: [...TASK_STATUSES] },
-          priority: { type: "string", enum: [...PRIORITIES] },
-          tags: { type: "array", items: { type: "string" } }
+          priority: { type: "string", enum: [...PRIORITIES] }
         },
         required: ["title"],
         additionalProperties: false
@@ -1078,7 +1037,7 @@ function createTools(service) {
     {
       name: "update_task",
       title: "Update a task",
-      description: "Edit a task's title, description, status, priority, or tags. Omitted fields stay unchanged.",
+      description: "Edit a task's title, description, status, or priority. Omitted fields stay unchanged.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1087,8 +1046,7 @@ function createTools(service) {
           title: { type: "string" },
           description: { type: "string" },
           status: { type: "string", enum: [...TASK_STATUSES] },
-          priority: { type: "string", enum: [...PRIORITIES] },
-          tags: { type: "array", items: { type: "string" } }
+          priority: { type: "string", enum: [...PRIORITIES] }
         },
         required: ["taskId"],
         additionalProperties: false

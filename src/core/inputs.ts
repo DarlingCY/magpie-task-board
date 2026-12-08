@@ -21,14 +21,6 @@ function optionalString(
   return value;
 }
 
-function optionalTags(value: unknown): string[] | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!Array.isArray(value) || value.some((tag) => typeof tag !== "string")) {
-    throw new BoardError("invalid", "tags must be an array of strings.");
-  }
-  return value as string[];
-}
-
 export function readNewTaskInput(args: Record<string, unknown>): NewTaskInput {
   const title = optionalString(args.title, "title");
   if (title === undefined) {
@@ -48,7 +40,6 @@ export function readNewTaskInput(args: Record<string, unknown>): NewTaskInput {
     description,
     status,
     priority,
-    tags: optionalTags(args.tags),
   };
 }
 
@@ -70,8 +61,6 @@ export function readTaskPatch(args: Record<string, unknown>): TaskPatch {
     }
     patch.priority = args.priority;
   }
-  const tags = optionalTags(args.tags);
-  if (tags !== undefined) patch.tags = tags;
   if (Object.keys(patch).length === 0) {
     throw new BoardError("invalid", "No task fields to update.");
   }
