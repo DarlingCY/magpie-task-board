@@ -7,6 +7,7 @@
     <title>Task Board</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
+    <meta name="taskboard-token" content="__TASKBOARD_TOKEN__" />
     <script src="/theme.js"></script>
   </head>
   <body>
@@ -18,15 +19,6 @@
             <strong>Task Board</strong>
             <span id="workspace-name" class="rail-sub" title="">Workspace</span>
           </div>
-          <button
-            id="workspace"
-            class="icon-btn"
-            type="button"
-            title="Change workspace folder"
-            aria-label="Change workspace folder"
-          >
-            ⌂
-          </button>
         </div>
 
         <div class="rail-section rail-projects">
@@ -54,8 +46,29 @@
         </div>
 
         <div class="rail-foot">
-          <span id="rail-path" class="rail-path">TaskBoard.md</span>
-          <span class="rail-note">Committed with the project</span>
+          <button
+            id="settings"
+            class="rail-settings"
+            type="button"
+            title="Workspace settings"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="3.2" />
+              <path
+                d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"
+              />
+            </svg>
+            <span>Settings</span>
+          </button>
+          <span id="app-version" class="rail-version">__TASKBOARD_VERSION__</span>
         </div>
       </aside>
 
@@ -317,6 +330,6 @@
       </form>
     </dialog>
 
-    <script type="module" src="/app.js"></script>
+    <script src="/app.js" defer></script>
   </body>
 </html>

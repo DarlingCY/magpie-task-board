@@ -1,6 +1,82 @@
 #!/usr/bin/env node
+// package.json
+var package_default = {
+  name: "magpie-task-board",
+  version: "0.1.0",
+  description: "Project-local TaskBoard.md task board with a Magpie sidebar page, To Do / In Progress / Done columns, comments, and an MCP server registered by the Library plugin",
+  type: "module",
+  main: "./index.mjs",
+  license: "MIT",
+  author: "DarlingCY",
+  homepage: "https://github.com/DarlingCY/magpie-task-board",
+  repository: {
+    type: "git",
+    url: "git+https://github.com/DarlingCY/magpie-task-board.git"
+  },
+  keywords: [
+    "task-board",
+    "kanban",
+    "markdown",
+    "mcp",
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "claude-plugin"
+  ],
+  bin: {
+    taskboard: "./dist/taskboard.mjs",
+    "taskboard-mcp": "./dist/mcp.mjs"
+  },
+  files: [
+    "dist",
+    "src",
+    ".claude-plugin",
+    ".mcp.json",
+    "index.mjs",
+    "page",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  magpie: {
+    name: "Task Board",
+    summary: {
+      en: "Project TaskBoard.md boards in magpie's sidebar: To Do, In Progress, Done, with comments.",
+      zh: "在 magpie 侧栏打开项目的 TaskBoard.md 看板：待办、进行中、完成，支持评论。"
+    },
+    page: {
+      title: "Task Board",
+      titles: {
+        zh: "任务看板"
+      },
+      file: "page/index.html",
+      icon: "page/icon.svg"
+    },
+    options: {
+      port: 3478
+    }
+  },
+  scripts: {
+    build: "bun scripts/build.mjs",
+    serve: "node dist/taskboard.mjs serve",
+    mcp: "node dist/mcp.mjs",
+    init: "node dist/taskboard.mjs init",
+    "install:magpie": "node scripts/install-magpie.mjs",
+    test: "bun test",
+    typecheck: "tsc --noEmit",
+    prepack: "bun run build"
+  },
+  engines: {
+    node: ">=20"
+  },
+  devDependencies: {
+    "@types/bun": "^1.4.5",
+    typescript: "^7.0.2"
+  }
+};
 
 // src/server/app.ts
+import { timingSafeEqual } from "node:crypto";
 import { mkdir as mkdir3, readFile as readFile3, stat as stat3, writeFile as writeFile2 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname as dirname2, resolve as resolve3 } from "node:path";
@@ -987,11 +1063,12 @@ var SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "x-taskboard": "magpie-task-board",
-  "content-security-policy": "default-src 'self' http://127.0.0.1 http://localhost; script-src 'self' http://127.0.0.1 http://localhost; style-src 'self' http://127.0.0.1 http://localhost; img-src 'self' http://127.0.0.1 http://localhost data:; connect-src 'self' http://127.0.0.1 http://localhost"
+  "content-security-policy": "default-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; script-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; style-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:* data:; connect-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*"
 };
 var SESSION_COOKIE = "tb_session";
+var TOKEN_HEADER = "x-taskboard-token";
 async function startBoardServer(options) {
-  const assets = await loadAssets();
+  const assets = await loadAssets(options.version ?? "", options.token ?? "");
   const saved = options.root ? null : await readSavedRoot(options.workspaceFile);
   const state = { root: options.root ? resolve3(options.root) : saved };
   let service = state.root ? new TaskBoardService({
@@ -1017,34 +1094,38 @@ async function startBoardServer(options) {
     }
   };
   let actualPort = 0;
-  const guard = (request) => {
+  const guard = (request, url) => {
     if (!options.token)
       return null;
     const host = request.headers.get("host");
     const allowed = host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}` || host === `[::1]:${actualPort}`;
     if (!allowed)
       return new Response("Forbidden", { status: 403 });
-    if (new URL(request.url).pathname.startsWith("/api/") && !hasSession(request, options.token)) {
+    const origin = request.headers.get("origin");
+    if (origin && !originAllowed(origin, actualPort)) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    if (request.method === "OPTIONS")
+      return preflight(origin);
+    if (url.pathname.startsWith("/api/") && !isAuthorized(request, options.token)) {
       return json({ error: "Unauthorized." }, 401);
     }
     return null;
   };
   const handler = async (request) => {
-    const denial = guard(request);
-    if (denial)
-      return denial;
     const url = new URL(request.url);
+    const origin = request.headers.get("origin");
+    const denial = guard(request, url);
+    if (denial)
+      return withCors(denial, origin);
     try {
-      if (url.pathname.startsWith("/api/")) {
-        return await handleApi(request, url, boards);
-      }
-      const response = serveAsset(request, url, assets);
+      const response = url.pathname.startsWith("/api/") ? await handleApi(request, url, boards) : serveAsset(request, url, assets);
       if (options.token && (url.pathname === "/" || url.pathname === "/index.html")) {
         response.headers.append("set-cookie", `${SESSION_COOKIE}=${options.token}; HttpOnly; SameSite=Strict; Path=/`);
       }
-      return response;
+      return withCors(response, origin);
     } catch (error) {
-      return errorResponse(error);
+      return withCors(errorResponse(error), origin);
     }
   };
   const hostname = options.hostname ?? "127.0.0.1";
@@ -1074,6 +1155,39 @@ async function startBoardServer(options) {
       server.close();
     }
   };
+}
+function originAllowed(origin, port) {
+  return origin === "null" || origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}` || origin === `http://[::1]:${port}`;
+}
+function corsHeaders(origin) {
+  if (!origin)
+    return {};
+  return {
+    "access-control-allow-origin": origin,
+    "access-control-allow-headers": `content-type, ${TOKEN_HEADER}`,
+    "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
+    vary: "Origin"
+  };
+}
+function withCors(response, origin) {
+  for (const [key, value] of Object.entries(corsHeaders(origin))) {
+    response.headers.set(key, value);
+  }
+  return response;
+}
+function preflight(origin) {
+  return new Response(null, { status: 204, headers: corsHeaders(origin) });
+}
+function isAuthorized(request, token) {
+  const provided = request.headers.get(TOKEN_HEADER);
+  if (provided && safeEqual(provided, token))
+    return true;
+  return hasSession(request, token);
+}
+function safeEqual(left, right) {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 function hasSession(request, token) {
   const cookie = request.headers.get("cookie") ?? "";
@@ -1141,7 +1255,7 @@ async function readBody(incoming) {
   }
   return Buffer.concat(chunks).toString("utf8");
 }
-async function loadAssets() {
+async function loadAssets(version, token) {
   const files = [
     ["/", "index.html", "text/html; charset=utf-8"],
     ["/index.html", "index.html", "text/html; charset=utf-8"],
@@ -1152,7 +1266,10 @@ async function loadAssets() {
   ];
   const assets = new Map;
   for (const [route, file, type] of files) {
-    const body = await readFile3(new URL(`./public/${file}`, import.meta.url), "utf8");
+    let body = await readFile3(new URL(`./public/${file}`, import.meta.url), "utf8");
+    if (file === "index.html") {
+      body = body.replaceAll("__TASKBOARD_VERSION__", version).replaceAll("__TASKBOARD_TOKEN__", token);
+    }
     assets.set(route, { body, type });
   }
   return assets;
@@ -1314,6 +1431,10 @@ function errorResponse(error) {
   console.error("[taskboard] API request failed", error);
   return json({ error: "Internal server error." }, 500);
 }
+
+// src/service/index.ts
+var VERSION = package_default.version;
 export {
+  VERSION,
   startBoardServer
 };

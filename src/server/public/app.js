@@ -18,10 +18,30 @@ const state = {
 const $ = (selector) => document.querySelector(selector);
 const projectQuery = (id) => `?project=${encodeURIComponent(id ?? ".")}`;
 
+function storedProject() {
+  try {
+    return localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function rememberProject(id) {
+  try {
+    localStorage.setItem(STORAGE_KEY, id);
+  } catch {
+    // Sandboxed frames (Magpie's page) have no storage of their own.
+  }
+}
+
+const TOKEN =
+  document.querySelector('meta[name="taskboard-token"]')?.content ?? "";
+
 const toastState = { timer: null };
 
 async function api(path, { method = "GET", body } = {}) {
   const options = { method, headers: {} };
+  if (TOKEN) options.headers["x-taskboard-token"] = TOKEN;
   if (body !== undefined) {
     options.headers["content-type"] = "application/json";
     options.body = JSON.stringify(body);
@@ -158,7 +178,7 @@ function syncProjectSelection() {
 
 async function selectProject(id, { persist = true } = {}) {
   state.selected = id || ".";
-  if (persist) localStorage.setItem(STORAGE_KEY, state.selected);
+  if (persist) rememberProject(state.selected);
   syncProjectSelection();
   await loadBoard();
 }
@@ -190,8 +210,6 @@ function renderHeader() {
   $("#board-path").textContent = path;
   $("#board-path").title = board.boardPath;
   $("#board-file").textContent = path;
-  $("#rail-path").textContent = path;
-  $("#rail-path").title = board.boardPath;
   $("#crumb-project").textContent = board.exists ? board.project.name : "New board";
   $("#new-task").disabled = !board.exists;
   $("#empty-board").hidden = board.exists;
@@ -668,7 +686,7 @@ async function saveWorkspace(event) {
     $("#workspace-dialog").close();
     renderProjectOptions();
     const known = new Set(state.projects.map((project) => project.id));
-    const preferred = localStorage.getItem(STORAGE_KEY);
+    const preferred = storedProject();
     const selected =
       preferred && known.has(preferred) ? preferred : state.projects[0]?.id ?? ".";
     await selectProject(selected, { persist: false });
@@ -717,7 +735,7 @@ async function createProject(event) {
 }
 
 function bindEvents() {
-  $("#workspace").addEventListener("click", openWorkspaceDialog);
+  $("#settings").addEventListener("click", openWorkspaceDialog);
   $("#workspace-form").addEventListener("submit", saveWorkspace);
   $("#board").addEventListener("click", (event) => {
     const add = event.target.closest("[data-add-status]");
@@ -789,7 +807,7 @@ async function init() {
     }
     await refreshProjects();
     const known = new Set(state.projects.map((project) => project.id));
-    let selected = localStorage.getItem(STORAGE_KEY);
+    let selected = storedProject();
     if (!selected || !known.has(selected)) {
       selected = state.projects[0]?.id ?? ".";
     }
@@ -822,7 +840,10 @@ setInterval(async () => {
 setInterval(async () => {
   if (document.hidden) return;
   try {
-    const response = await fetch("/api/health", { cache: "no-store" });
+    const response = await fetch("/api/health", {
+      cache: "no-store",
+      headers: TOKEN ? { "x-taskboard-token": TOKEN } : {},
+    });
     if (response.status === 401) location.reload();
   } catch {
     // service restarting: try again on the next beat

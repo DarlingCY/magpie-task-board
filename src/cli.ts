@@ -91,6 +91,7 @@ async function serve(args: ParsedArgs): Promise<void> {
     root,
     port: numberFlag(args.flags, "port", 8787),
     hostname: stringFlag(args.flags, "host") ?? "127.0.0.1",
+    version: packageJson.version,
     defaultProject: stringFlag(args.flags, "project") ?? process.env.TASKBOARD_PROJECT,
   });
   console.log(`Task board: ${instance.url}`);

@@ -260,33 +260,75 @@ describe("HTTP board UI server", () => {
     ).toEqual({ root: workspace, configured: true });
   });
 
-  test("requires the session cookie when a token is set", async () => {
+  test("accepts the page token and answers CORS preflights", async () => {
     const root = await tempDir();
     dirs.push(root);
+    const token = "test-token-123";
     const server = await startBoardServer({
       root,
       port: 0,
-      token: "secret-token",
+      token,
+      version: "9.9.9",
     });
     servers.push(server);
 
     expect((await fetch(`${server.url}/api/projects`)).status).toBe(401);
     const page = await fetch(server.url);
     expect(page.status).toBe(200);
-    expect(page.headers.get("set-cookie")).toContain("tb_session=secret-token");
+    const html = await page.text();
+    expect(html).toContain(`content="${token}"`);
+    expect(html).toContain("9.9.9");
+    expect(page.headers.get("set-cookie")).toContain(`tb_session=${token}`);
+
+    const byCookie = await fetch(`${server.url}/api/projects`, {
+      headers: { cookie: `tb_session=${token}` },
+    });
+    expect(byCookie.status).toBe(200);
+
+    const byToken = await fetch(`${server.url}/api/projects`, {
+      headers: { "x-taskboard-token": token },
+    });
+    expect(byToken.status).toBe(200);
+
     expect(
       (
         await fetch(`${server.url}/api/projects`, {
-          headers: { cookie: "tb_session=secret-token" },
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await fetch(`${server.url}/api/projects`, {
-          headers: { cookie: "tb_session=other" },
+          headers: { "x-taskboard-token": "wrong" },
         })
       ).status,
     ).toBe(401);
+  });
+
+  test("allows the sandboxed page origin and rejects other origins", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    const token = "test-token-456";
+    const server = await startBoardServer({ root, port: 0, token });
+    servers.push(server);
+
+    const preflight = await fetch(`${server.url}/api/projects`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "null",
+        "access-control-request-method": "GET",
+        "access-control-request-headers": "x-taskboard-token",
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("null");
+    expect(preflight.headers.get("access-control-allow-headers")).toContain(
+      "x-taskboard-token",
+    );
+
+    const crossOrigin = await fetch(`${server.url}/api/projects`, {
+      headers: { origin: "null", "x-taskboard-token": token },
+    });
+    expect(crossOrigin.status).toBe(200);
+    expect(crossOrigin.headers.get("access-control-allow-origin")).toBe("null");
+
+    const foreign = await fetch(`${server.url}/api/projects`, {
+      headers: { origin: "https://evil.example", "x-taskboard-token": token },
+    });
+    expect(foreign.status).toBe(403);
   });
 });

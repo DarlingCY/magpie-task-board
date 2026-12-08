@@ -141,10 +141,10 @@ code {
 }
 
 .rail {
-  flex: 0 0 272px;
+  flex: 0 0 181px;
   display: flex;
   flex-direction: column;
-  width: 272px;
+  width: 181px;
   padding: 14px 10px 10px;
   border-right: 1px solid var(--line);
   background: var(--bg);
@@ -358,25 +358,42 @@ code {
 
 .rail-foot {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 6px;
   margin-top: 10px;
-  padding: 10px 8px 2px;
+  padding: 10px 4px 2px;
   border-top: 1px solid var(--line);
 }
 
-.rail-path {
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
-  font-family: var(--code);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.rail-settings {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  cursor: pointer;
 }
 
-.rail-note {
-  color: var(--faint);
-  font-size: 10.5px;
+.rail-settings:hover {
+  background: var(--pill);
+  color: var(--fg);
+}
+
+.rail-settings svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.rail-version {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .main {
@@ -1071,16 +1088,16 @@ select {
 
 @media (max-width: 900px) {
   .rail {
-    flex-basis: 240px;
-    width: 240px;
+    flex-basis: 160px;
+    width: 160px;
   }
 }
 
 @media (max-width: 720px) {
   /* The rail stays: only the board scrolls sideways when space runs out. */
   .rail {
-    flex-basis: 208px;
-    width: 208px;
+    flex-basis: 139px;
+    width: 139px;
     padding: 12px 8px 8px;
   }
 
@@ -1104,4 +1121,8 @@ select {
   .footer-hint {
     display: none;
   }
+}
+
+.rail-version:empty {
+  display: none;
 }

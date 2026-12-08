@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -16,7 +17,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "no-referrer",
   "x-taskboard": "magpie-task-board",
   "content-security-policy":
-    "default-src 'self' http://127.0.0.1 http://localhost; script-src 'self' http://127.0.0.1 http://localhost; style-src 'self' http://127.0.0.1 http://localhost; img-src 'self' http://127.0.0.1 http://localhost data:; connect-src 'self' http://127.0.0.1 http://localhost",
+    "default-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; script-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; style-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:* data:; connect-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*",
 };
 
 interface Asset {
@@ -32,7 +33,9 @@ export interface BoardServerOptions {
   defaultProject?: string;
   /** JSON file that remembers the chosen workspace root across restarts. */
   workspaceFile?: string;
-  /** Enables cookie auth, Host checks and JSON-only writes for the plugin page. */
+  /** Shown in the sidebar footer. */
+  version?: string;
+  /** Enables token/cookie auth, Host checks and CORS for the plugin page. */
   token?: string;
 }
 
@@ -43,6 +46,7 @@ export interface BoardServer {
 }
 
 const SESSION_COOKIE = "tb_session";
+const TOKEN_HEADER = "x-taskboard-token";
 
 interface BoardContext {
   root(): string | null;
@@ -53,7 +57,7 @@ interface BoardContext {
 export async function startBoardServer(
   options: BoardServerOptions,
 ): Promise<BoardServer> {
-  const assets = await loadAssets();
+  const assets = await loadAssets(options.version ?? "", options.token ?? "");
   const saved = options.root ? null : await readSavedRoot(options.workspaceFile);
   const state = { root: options.root ? resolve(options.root) : saved };
   let service = state.root
@@ -81,7 +85,7 @@ export async function startBoardServer(
     },
   };
   let actualPort = 0;
-  const guard = (request: Request): Response | null => {
+  const guard = (request: Request, url: URL): Response | null => {
     if (!options.token) return null;
     const host = request.headers.get("host");
     const allowed =
@@ -89,23 +93,25 @@ export async function startBoardServer(
       host === `localhost:${actualPort}` ||
       host === `[::1]:${actualPort}`;
     if (!allowed) return new Response("Forbidden", { status: 403 });
-    if (
-      new URL(request.url).pathname.startsWith("/api/") &&
-      !hasSession(request, options.token)
-    ) {
+    const origin = request.headers.get("origin");
+    if (origin && !originAllowed(origin, actualPort)) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    if (request.method === "OPTIONS") return preflight(origin);
+    if (url.pathname.startsWith("/api/") && !isAuthorized(request, options.token)) {
       return json({ error: "Unauthorized." }, 401);
     }
     return null;
   };
   const handler = async (request: Request): Promise<Response> => {
-    const denial = guard(request);
-    if (denial) return denial;
     const url = new URL(request.url);
+    const origin = request.headers.get("origin");
+    const denial = guard(request, url);
+    if (denial) return withCors(denial, origin);
     try {
-      if (url.pathname.startsWith("/api/")) {
-        return await handleApi(request, url, boards);
-      }
-      const response = serveAsset(request, url, assets);
+      const response = url.pathname.startsWith("/api/")
+        ? await handleApi(request, url, boards)
+        : serveAsset(request, url, assets);
       if (
         options.token &&
         (url.pathname === "/" || url.pathname === "/index.html")
@@ -115,9 +121,9 @@ export async function startBoardServer(
           `${SESSION_COOKIE}=${options.token}; HttpOnly; SameSite=Strict; Path=/`,
         );
       }
-      return response;
+      return withCors(response, origin);
     } catch (error) {
-      return errorResponse(error);
+      return withCors(errorResponse(error), origin);
     }
   };
 
@@ -148,6 +154,48 @@ export async function startBoardServer(
       server.close();
     },
   };
+}
+
+function originAllowed(origin: string, port: number): boolean {
+  return (
+    origin === "null" ||
+    origin === `http://127.0.0.1:${port}` ||
+    origin === `http://localhost:${port}` ||
+    origin === `http://[::1]:${port}`
+  );
+}
+
+function corsHeaders(origin: string | null): Record<string, string> {
+  if (!origin) return {};
+  return {
+    "access-control-allow-origin": origin,
+    "access-control-allow-headers": `content-type, ${TOKEN_HEADER}`,
+    "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
+    vary: "Origin",
+  };
+}
+
+function withCors(response: Response, origin: string | null): Response {
+  for (const [key, value] of Object.entries(corsHeaders(origin))) {
+    response.headers.set(key, value);
+  }
+  return response;
+}
+
+function preflight(origin: string | null): Response {
+  return new Response(null, { status: 204, headers: corsHeaders(origin) });
+}
+
+function isAuthorized(request: Request, token: string): boolean {
+  const provided = request.headers.get(TOKEN_HEADER);
+  if (provided && safeEqual(provided, token)) return true;
+  return hasSession(request, token);
+}
+
+function safeEqual(left: string, right: string): boolean {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 function hasSession(request: Request, token: string): boolean {
@@ -228,7 +276,10 @@ async function readBody(incoming: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function loadAssets(): Promise<Map<string, Asset>> {
+async function loadAssets(
+  version: string,
+  token: string,
+): Promise<Map<string, Asset>> {
   const files: Array<[string, string, string]> = [
     ["/", "index.html", "text/html; charset=utf-8"],
     ["/index.html", "index.html", "text/html; charset=utf-8"],
@@ -239,7 +290,12 @@ async function loadAssets(): Promise<Map<string, Asset>> {
   ];
   const assets = new Map<string, Asset>();
   for (const [route, file, type] of files) {
-    const body = await readFile(new URL(`./public/${file}`, import.meta.url), "utf8");
+    let body = await readFile(new URL(`./public/${file}`, import.meta.url), "utf8");
+    if (file === "index.html") {
+      body = body
+        .replaceAll("__TASKBOARD_VERSION__", version)
+        .replaceAll("__TASKBOARD_TOKEN__", token);
+    }
     assets.set(route, { body, type });
   }
   return assets;

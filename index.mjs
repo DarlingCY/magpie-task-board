@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { startBoardServer } from "./dist/service.mjs";
+import { startBoardServer, VERSION } from "./dist/service.mjs";
 
 const DEFAULT_PORT = 3478;
 let instance = null;
@@ -34,6 +34,7 @@ export default {
           port,
           hostname: "127.0.0.1",
           workspaceFile: join(dataDir, "workspace.json"),
+          version: VERSION,
           token: randomUUID(),
         });
       } catch (error) {
