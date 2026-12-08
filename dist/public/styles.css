@@ -462,7 +462,8 @@ code {
   display: inline-flex;
   align-items: flex-end;
   gap: 2px;
-  height: 13px;
+  height: 1em;
+  font-size: 10.5px;
 }
 
 .priority-chip i {
@@ -472,15 +473,15 @@ code {
 }
 
 .priority-chip i:nth-child(1) {
-  height: 5px;
+  height: 0.45em;
 }
 
 .priority-chip i:nth-child(2) {
-  height: 9px;
+  height: 0.72em;
 }
 
 .priority-chip i:nth-child(3) {
-  height: 13px;
+  height: 1em;
 }
 
 .priority-chip[data-priority="low"] {
