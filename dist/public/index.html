@@ -210,7 +210,7 @@
           <button class="btn ghost" type="button" data-close-dialog="task-dialog">
             取消
           </button>
-          <button class="btn primary" type="submit">保存任务</button>
+          <button id="save-task" class="btn primary" type="button">保存任务</button>
         </footer>
       </form>
     </dialog>
@@ -261,7 +261,7 @@
           <button class="btn ghost" type="button" data-close-dialog="project-dialog">
             取消
           </button>
-          <button class="btn primary" type="submit">创建项目</button>
+          <button id="save-project" class="btn primary" type="button">创建项目</button>
         </footer>
       </form>
     </dialog>
@@ -304,9 +304,34 @@
           <button class="btn ghost" type="button" data-close-dialog="workspace-dialog">
             取消
           </button>
-          <button class="btn primary" type="submit">使用此文件夹</button>
+          <button id="save-workspace" class="btn primary" type="button">使用此文件夹</button>
         </footer>
       </form>
+    </dialog>
+
+    <dialog id="confirm-dialog" class="dialog dialog-small">
+      <header class="dialog-header">
+        <div>
+          <p class="eyebrow">确认</p>
+          <h2>确认删除</h2>
+        </div>
+        <button
+          id="confirm-close"
+          class="icon-btn"
+          type="button"
+          aria-label="关闭"
+        >
+          ×
+        </button>
+      </header>
+      <div class="dialog-body">
+        <p id="confirm-message" class="confirm-message"></p>
+      </div>
+      <footer class="dialog-footer">
+        <span class="spacer"></span>
+        <button id="confirm-cancel" class="btn ghost" type="button">取消</button>
+        <button id="confirm-ok" class="btn danger" type="button">删除</button>
+      </footer>
     </dialog>
 
     <script src="/app.js" defer></script>

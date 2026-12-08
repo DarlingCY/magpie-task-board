@@ -379,4 +379,19 @@ describe("HTTP board UI server", () => {
     });
     expect(foreign.status).toBe(403);
   });
+
+  test("answers preflights on a server without a page token", async () => {
+    const { server } = await makeServer();
+    const preflight = await fetch(`${server.url}/api/tasks/TASK-1?project=.`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "null",
+        "access-control-request-method": "PATCH",
+        "access-control-request-headers": "content-type",
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("null");
+    expect(preflight.headers.get("access-control-allow-methods")).toContain("PATCH");
+  });
 });

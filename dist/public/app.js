@@ -508,7 +508,7 @@ function currentTaskPayload() {
 
 async function saveTask(event) {
   event.preventDefault();
-  const submit = $("#task-form button[type='submit']");
+  const submit = $("#save-task");
   const payload = currentTaskPayload();
   if (!payload.title) {
     $("#task-title").focus();
@@ -550,9 +550,29 @@ async function saveTask(event) {
   }
 }
 
+const confirmState = { resolve: null };
+
+function askConfirm(message) {
+  const dialog = $("#confirm-dialog");
+  $("#confirm-message").textContent = message;
+  return new Promise((resolve) => {
+    confirmState.resolve = resolve;
+    if (!dialog.open) dialog.showModal();
+    $("#confirm-ok").focus();
+  });
+}
+
+function settleConfirm(value) {
+  const resolve = confirmState.resolve;
+  confirmState.resolve = null;
+  const dialog = $("#confirm-dialog");
+  if (dialog.open) dialog.close();
+  resolve?.(value);
+}
+
 async function deleteCurrentTask() {
   if (!state.editingTaskId) return;
-  if (!confirm("删除这个任务及其评论？")) return;
+  if (!(await askConfirm("删除这个任务及其评论？"))) return;
   try {
     const projectId = state.editingProject ?? state.selected;
     await api(
@@ -597,7 +617,7 @@ async function addComment() {
 
 async function deleteComment(commentId) {
   if (!state.editingTaskId) return;
-  if (!confirm("删除这条评论？")) return;
+  if (!(await askConfirm("删除这条评论？"))) return;
   try {
     const projectId = state.editingProject ?? state.selected;
     await api(
@@ -645,7 +665,7 @@ async function saveWorkspace(event) {
   event.preventDefault();
   const root = $("#workspace-path").value.trim();
   if (!root) return;
-  const submit = $("#workspace-form button[type='submit']");
+  const submit = $("#save-workspace");
   submit.disabled = true;
   $("#workspace-error").hidden = true;
   try {
@@ -680,7 +700,7 @@ async function createProject(event) {
   const name = $("#project-name").value.trim();
   if (!name) return;
   const directory = $("#project-directory").value.trim();
-  const submit = $("#project-form button[type='submit']");
+  const submit = $("#save-project");
   submit.disabled = true;
   $("#project-error").hidden = true;
   try {
@@ -703,6 +723,9 @@ async function createProject(event) {
 
 function bindEvents() {
   $("#settings").addEventListener("click", openWorkspaceDialog);
+  $("#save-workspace").addEventListener("click", saveWorkspace);
+  $("#save-project").addEventListener("click", createProject);
+  $("#save-task").addEventListener("click", saveTask);
   $("#all-tasks").addEventListener("click", () => {
     selectProject(ALL_TASKS).catch((error) => showToast(error.message, true));
   });
@@ -725,6 +748,16 @@ function bindEvents() {
   $("#delete-task").addEventListener("click", deleteCurrentTask);
   $("#add-comment").addEventListener("click", addComment);
   $("#project-form").addEventListener("submit", createProject);
+  for (const form of [$("#task-form"), $("#workspace-form"), $("#project-form")]) {
+    form.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      if (event.target instanceof HTMLTextAreaElement) return;
+      event.preventDefault();
+      if (form.id === "task-form") saveTask(event);
+      else if (form.id === "workspace-form") saveWorkspace(event);
+      else createProject(event);
+    });
+  }
   $("#comment-body").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
@@ -740,6 +773,15 @@ function bindEvents() {
       document.getElementById(button.dataset.closeDialog)?.close();
     });
   }
+  $("#confirm-ok").addEventListener("click", () => settleConfirm(true));
+  $("#confirm-cancel").addEventListener("click", () => settleConfirm(false));
+  $("#confirm-close").addEventListener("click", () => settleConfirm(false));
+  $("#confirm-dialog").addEventListener("close", () => {
+    const resolve = confirmState.resolve;
+    if (!resolve) return;
+    confirmState.resolve = null;
+    resolve(false);
+  });
   $("#task-dialog").addEventListener("close", () => {
     state.editingTaskId = null;
     state.editingProject = null;

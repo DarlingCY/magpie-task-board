@@ -1495,8 +1495,6 @@ async function startBoardServer(options) {
   });
   const loopbackHost = (host) => host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}` || host === `[::1]:${actualPort}`;
   const guard = (request, url) => {
-    if (!options.token)
-      return null;
     const host = request.headers.get("host");
     const allowed = host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}` || host === `[::1]:${actualPort}`;
     if (!allowed)
@@ -1507,7 +1505,7 @@ async function startBoardServer(options) {
     }
     if (request.method === "OPTIONS")
       return preflight(origin);
-    if (url.pathname.startsWith("/api/") && !isAuthorized(request, options.token)) {
+    if (options.token && url.pathname.startsWith("/api/") && !isAuthorized(request, options.token)) {
       return json({ error: "Unauthorized." }, 401);
     }
     return null;

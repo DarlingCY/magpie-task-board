@@ -95,7 +95,6 @@ export async function startBoardServer(
     host === `localhost:${actualPort}` ||
     host === `[::1]:${actualPort}`;
   const guard = (request: Request, url: URL): Response | null => {
-    if (!options.token) return null;
     const host = request.headers.get("host");
     const allowed =
       host === `127.0.0.1:${actualPort}` ||
@@ -107,7 +106,11 @@ export async function startBoardServer(
       return new Response("Forbidden", { status: 403 });
     }
     if (request.method === "OPTIONS") return preflight(origin);
-    if (url.pathname.startsWith("/api/") && !isAuthorized(request, options.token)) {
+    if (
+      options.token &&
+      url.pathname.startsWith("/api/") &&
+      !isAuthorized(request, options.token)
+    ) {
       return json({ error: "Unauthorized." }, 401);
     }
     return null;
