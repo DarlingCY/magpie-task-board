@@ -702,6 +702,12 @@ function bindEvents() {
   $("#all-tasks").addEventListener("click", () => {
     selectProject(ALL_TASKS).catch((error) => showToast(error.message, true));
   });
+  $("#toggle-projects").addEventListener("click", () => {
+    const list = $("#project-list");
+    const expanded = list.hidden;
+    list.hidden = !expanded;
+    $("#toggle-projects").setAttribute("aria-expanded", String(expanded));
+  });
   $("#workspace-form").addEventListener("submit", saveWorkspace);
   $("#board").addEventListener("click", (event) => {
     const add = event.target.closest("[data-add-status]");

@@ -210,6 +210,34 @@ code {
   text-transform: uppercase;
 }
 
+.rail-label-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.rail-label-toggle:hover {
+  color: var(--fg-2);
+}
+
+.rail-label-toggle svg {
+  width: 13px;
+  height: 13px;
+  transition: transform 0.15s ease;
+}
+
+.rail-label-toggle[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+
 .project-list {
   display: flex;
   flex: 1;
