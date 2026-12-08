@@ -443,7 +443,7 @@ code {
 .task-id {
   overflow: hidden;
   color: var(--muted);
-  font-family: var(--code);
+  font-family: var(--ui-font);
   font-size: 10.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
