@@ -315,6 +315,7 @@ async function loadAssets(
   }
   const binary: Array<[string, string, string]> = [
     ["/fonts/InterVariable.woff2", "fonts/InterVariable.woff2", "font/woff2"],
+    ["/fonts/NotoSansSC-GBK.woff2", "fonts/NotoSansSC-GBK.woff2", "font/woff2"],
   ];
   for (const [route, file, type] of binary) {
     assets.set(route, {

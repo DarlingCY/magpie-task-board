@@ -55,6 +55,13 @@ describe("HTTP board UI server", () => {
     const theme = await fetch(`${server.url}/theme.js`);
     expect(theme.status).toBe(200);
     expect(await theme.text()).toContain("dataset.theme");
+    for (const font of ["InterVariable.woff2", "NotoSansSC-GBK.woff2"]) {
+      const response = await fetch(`${server.url}/fonts/${font}`, {
+        method: "HEAD",
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("font/woff2");
+    }
     expect((await fetch(`${server.url}/nope`)).status).toBe(404);
   });
 
