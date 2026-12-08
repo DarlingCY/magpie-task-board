@@ -17,6 +17,9 @@ no install-time hook, so each install is one command; both are covered below.
 - **A task board page in Magpie's sidebar** (Plugins → Task Board), with a
   left rail (project list), a workspace picker, To Do / In Progress / Done
   columns, drag and drop, priorities, descriptions, and comments.
+- **An all-tasks board.** The page opens on 所有任务, which merges every
+  project's board into one. Cards name their project; a task created there
+  asks which project it belongs to, and choosing a project narrows the board.
 - **Magpie's own look.** The page follows the window's light/dark mode and
   accent colour: the launcher passes Magpie's theme tokens, and the page keeps
   following live theme changes. UI text is set in Inter (OFL, bundled).

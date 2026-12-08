@@ -920,6 +920,33 @@ class TaskBoardService {
       columns: groupColumns(board.tasks)
     };
   }
+  async getAllTasksBoard() {
+    const projects = await this.listProjects();
+    const columns = TASK_STATUSES.map((status) => ({
+      status,
+      tasks: []
+    }));
+    let exists = false;
+    for (const project of projects) {
+      const view = await this.getBoard(project.id);
+      if (!view.exists)
+        continue;
+      exists = true;
+      for (const column of view.columns) {
+        const target = columns.find((item) => item.status === column.status);
+        if (!target)
+          continue;
+        for (const task of column.tasks) {
+          target.tasks.push({
+            ...task,
+            projectId: project.id,
+            projectName: project.name
+          });
+        }
+      }
+    }
+    return { title: "所有任务", exists, columns };
+  }
   createProject(name, directory) {
     return this.workspace.createProject(name, directory);
   }
@@ -1724,6 +1751,9 @@ async function handleApi(request, url, boards) {
     return methodNotAllowed();
   }
   if (segments[1] === "board" && segments.length === 2 && method === "GET") {
+    if (url.searchParams.get("all") === "1") {
+      return json(await boards.service().getAllTasksBoard());
+    }
     return json(await boards.service().getBoard(project));
   }
   if (segments[1] === "tasks") {

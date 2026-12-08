@@ -1,4 +1,4 @@
-const STORAGE_KEY = "magpie-task-board.project";
+const ALL_TASKS = "*";
 const STATUS_LABELS = {
   todo: "待办",
   "in-progress": "进行中",
@@ -9,31 +9,18 @@ const PRIORITY_LABELS = { none: "无", low: "低", medium: "中", high: "高" };
 const state = {
   root: "",
   projects: [],
-  selected: ".",
+  selected: ALL_TASKS,
   board: null,
   editingTaskId: null,
+  editingProject: null,
   dragId: null,
+  dragProject: null,
   suppressClickUntil: 0,
 };
 
 const $ = (selector) => document.querySelector(selector);
 const projectQuery = (id) => `?project=${encodeURIComponent(id ?? ".")}`;
-
-function storedProject() {
-  try {
-    return localStorage.getItem(STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function rememberProject(id) {
-  try {
-    localStorage.setItem(STORAGE_KEY, id);
-  } catch {
-    // Sandboxed frames (Magpie's page) have no storage of their own.
-  }
-}
+const taskProjectId = (task) => task.projectId ?? state.selected;
 
 const TOKEN =
   document.querySelector('meta[name="taskboard-token"]')?.content ?? "";
@@ -97,6 +84,18 @@ async function refreshProjects() {
   state.projects = data.projects;
   $("#new-project").disabled = !state.root;
   renderProjectOptions();
+  updateAllTasksCount();
+  syncProjectSelection();
+}
+
+function updateAllTasksCount() {
+  const total = state.projects.reduce(
+    (sum, project) => sum + project.counts.total,
+    0,
+  );
+  const count = $("#all-count");
+  count.textContent = String(total);
+  count.hidden = total === 0;
 }
 
 function renderProjectOptions() {
@@ -117,7 +116,6 @@ function renderProjectOptions() {
     return;
   }
   for (const project of state.projects) list.append(createProjectRow(project));
-  syncProjectSelection();
 }
 
 function createProjectRow(project) {
@@ -154,21 +152,30 @@ function syncProjectSelection() {
   }
 }
 
-async function selectProject(id, { persist = true } = {}) {
-  state.selected = id || ".";
-  if (persist) rememberProject(state.selected);
+async function selectProject(id) {
+  state.selected = id || ALL_TASKS;
   syncProjectSelection();
   await loadBoard();
 }
 
 async function loadBoard() {
-  const view = await api(`/api/board${projectQuery(state.selected)}`);
+  const view = await loadBoardView();
   state.board = view;
-  state.selected = view.project.id;
-  ensureProjectOption(view.project);
+  if (state.selected !== ALL_TASKS) {
+    state.selected = view.project.id;
+    ensureProjectOption(view.project);
+  }
   syncProjectSelection();
   renderHeader();
   renderBoard();
+}
+
+function loadBoardView() {
+  return api(
+    state.selected === ALL_TASKS
+      ? "/api/board?all=1"
+      : `/api/board${projectQuery(state.selected)}`,
+  );
 }
 
 function ensureProjectOption(project) {
@@ -247,15 +254,20 @@ function renderColumn(column) {
   section.addEventListener("drop", async (event) => {
     event.preventDefault();
     section.classList.remove("drop-target");
-    const taskId =
-      event.dataTransfer.getData("text/plain") || state.dragId;
-    if (!taskId) return;
-    const position = dropIndex(cards, event.clientY);
+    const drag = readDragPayload(event);
+    if (!drag.taskId) return;
+    const projectId =
+      drag.projectId ?? (state.selected === ALL_TASKS ? null : state.selected);
+    if (!projectId) return;
+    const position = dropPosition(cards, event.clientY, projectId);
     try {
-      await api(`/api/tasks/${encodeURIComponent(taskId)}/move${projectQuery(state.selected)}`, {
-        method: "POST",
-        body: { status: column.status, position },
-      });
+      await api(
+        `/api/tasks/${encodeURIComponent(drag.taskId)}/move${projectQuery(projectId)}`,
+        {
+          method: "POST",
+          body: { status: column.status, position },
+        },
+      );
       await refreshAfterMutation();
       showToast(`已移动到${STATUS_LABELS[column.status] ?? column.status}`);
     } catch (error) {
@@ -267,19 +279,42 @@ function renderColumn(column) {
   return section;
 }
 
-function dropIndex(container, clientY) {
+function dropPosition(container, clientY, projectId) {
   const cards = [...container.querySelectorAll(".card:not(.dragging)")];
-  for (let index = 0; index < cards.length; index += 1) {
-    const rect = cards[index].getBoundingClientRect();
-    if (clientY < rect.top + rect.height / 2) return index;
+  let index = 0;
+  for (const card of cards) {
+    const rect = card.getBoundingClientRect();
+    if (clientY < rect.top + rect.height / 2) break;
+    if (!projectId || card.dataset.projectId === projectId) index += 1;
   }
-  return cards.length;
+  return index;
+}
+
+function readDragPayload(event) {
+  const raw = event.dataTransfer.getData("text/plain");
+  if (raw) {
+    try {
+      const value = JSON.parse(raw);
+      if (value && typeof value.id === "string") {
+        return {
+          taskId: value.id,
+          projectId: typeof value.project === "string" ? value.project : null,
+        };
+      }
+    } catch {
+      // Older pages dragged a bare task id.
+    }
+    return { taskId: raw, projectId: null };
+  }
+  return { taskId: state.dragId, projectId: state.dragProject };
 }
 
 function renderCard(task) {
   const fragment = $("#card-template").content.cloneNode(true);
   const card = fragment.querySelector(".card");
   card.dataset.taskId = task.id;
+  const projectId = taskProjectId(task);
+  card.dataset.projectId = projectId;
   const taskId = card.querySelector(".task-id");
   taskId.textContent = task.id;
   taskId.title = task.id;
@@ -300,6 +335,12 @@ function renderCard(task) {
   }
 
   card.querySelector(".card-title").textContent = task.title;
+  const projectLabel = card.querySelector(".card-project");
+  if (task.projectName) {
+    projectLabel.hidden = false;
+    projectLabel.textContent = task.projectName;
+    projectLabel.title = task.projectName;
+  }
 
   const updated = card.querySelector(".card-updated");
   updated.textContent = formatDate(task.updatedAt);
@@ -317,13 +358,18 @@ function renderCard(task) {
   });
   card.addEventListener("dragstart", (event) => {
     state.dragId = task.id;
+    state.dragProject = projectId;
     state.suppressClickUntil = Date.now() + 200;
     event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", task.id);
+    event.dataTransfer.setData(
+      "text/plain",
+      JSON.stringify({ id: task.id, project: projectId }),
+    );
     requestAnimationFrame(() => card.classList.add("dragging"));
   });
   card.addEventListener("dragend", () => {
     state.dragId = null;
+    state.dragProject = null;
     state.suppressClickUntil = Date.now() + 200;
     card.classList.remove("dragging");
     document
@@ -334,22 +380,48 @@ function renderCard(task) {
   return fragment;
 }
 
-function findTask(taskId) {
+function findTask(taskId, projectId = state.selected) {
   if (!state.board?.columns) return null;
   for (const column of state.board.columns) {
-    const task = column.tasks.find((item) => item.id === taskId);
+    const task = column.tasks.find(
+      (item) => item.id === taskId && taskProjectId(item) === projectId,
+    );
     if (task) return task;
   }
   return null;
 }
 
 function openTaskDialog(task, defaultStatus = "todo") {
+  const creating = !task;
+  if (creating && state.selected === ALL_TASKS && state.projects.length === 0) {
+    showToast("先创建一个项目", true);
+    return;
+  }
   state.editingTaskId = task?.id ?? null;
+  state.editingProject = task
+    ? taskProjectId(task)
+    : state.selected === ALL_TASKS
+      ? null
+      : state.selected;
   $("#task-dialog-title").textContent = task ? "编辑任务" : "新建任务";
   $("#task-title").value = task?.title ?? "";
   $("#task-status").value = task?.status ?? defaultStatus;
   $("#task-priority").value = task?.priority ?? "none";
   $("#task-description").value = task?.description ?? "";
+  const projectField = $("#task-project-field");
+  projectField.hidden = !(creating && state.selected === ALL_TASKS);
+  if (!projectField.hidden) {
+    const select = $("#task-project");
+    select.replaceChildren();
+    for (const project of state.projects) {
+      const option = document.createElement("option");
+      option.value = project.id;
+      option.textContent = project.name;
+      select.append(option);
+    }
+    select.value = state.projects[0]?.id ?? "";
+    state.editingProject = select.value || null;
+  }
   $("#task-error").hidden = true;
   $("#delete-task").hidden = !task;
   $("#comments-section").hidden = !task;
@@ -404,8 +476,9 @@ function renderComments(task) {
 }
 
 async function refreshBoardInPlace() {
-  const view = await api(`/api/board${projectQuery(state.selected)}`);
+  const view = await loadBoardView();
   state.board = view;
+  if (state.selected !== ALL_TASKS) state.selected = view.project.id;
   renderHeader();
   renderBoard();
 }
@@ -442,13 +515,21 @@ async function saveTask(event) {
   $("#task-error").hidden = true;
   try {
     const editingId = state.editingTaskId;
+    const projectId = editingId
+      ? state.editingProject
+      : state.selected === ALL_TASKS
+        ? $("#task-project").value
+        : state.selected;
+    if (!projectId) {
+      throw new Error("请选择项目。");
+    }
     if (editingId) {
       await api(
-        `/api/tasks/${encodeURIComponent(editingId)}${projectQuery(state.selected)}`,
+        `/api/tasks/${encodeURIComponent(editingId)}${projectQuery(projectId)}`,
         { method: "PATCH", body: payload },
       );
     } else {
-      await api(`/api/tasks${projectQuery(state.selected)}`, {
+      await api(`/api/tasks${projectQuery(projectId)}`, {
         method: "POST",
         body: payload,
       });
@@ -469,8 +550,9 @@ async function deleteCurrentTask() {
   if (!state.editingTaskId) return;
   if (!confirm("删除这个任务及其评论？")) return;
   try {
+    const projectId = state.editingProject ?? state.selected;
     await api(
-      `/api/tasks/${encodeURIComponent(state.editingTaskId)}${projectQuery(state.selected)}`,
+      `/api/tasks/${encodeURIComponent(state.editingTaskId)}${projectQuery(projectId)}`,
       { method: "DELETE" },
     );
     $("#task-dialog").close();
@@ -492,13 +574,14 @@ async function addComment() {
   const button = $("#add-comment");
   button.disabled = true;
   try {
+    const projectId = state.editingProject ?? state.selected;
     await api(
-      `/api/tasks/${encodeURIComponent(state.editingTaskId)}/comments${projectQuery(state.selected)}`,
+      `/api/tasks/${encodeURIComponent(state.editingTaskId)}/comments${projectQuery(projectId)}`,
       { method: "POST", body: { body } },
     );
     input.value = "";
     await refreshBoardInPlace();
-    const task = findTask(state.editingTaskId);
+    const task = findTask(state.editingTaskId, projectId);
     if (task) renderComments(task);
     showToast("评论已添加");
   } catch (error) {
@@ -512,12 +595,13 @@ async function deleteComment(commentId) {
   if (!state.editingTaskId) return;
   if (!confirm("删除这条评论？")) return;
   try {
+    const projectId = state.editingProject ?? state.selected;
     await api(
-      `/api/tasks/${encodeURIComponent(state.editingTaskId)}/comments/${encodeURIComponent(commentId)}${projectQuery(state.selected)}`,
+      `/api/tasks/${encodeURIComponent(state.editingTaskId)}/comments/${encodeURIComponent(commentId)}${projectQuery(projectId)}`,
       { method: "DELETE" },
     );
     await refreshBoardInPlace();
-    const task = findTask(state.editingTaskId);
+    const task = findTask(state.editingTaskId, projectId);
     if (task) renderComments(task);
     else $("#task-dialog").close();
     showToast("评论已删除");
@@ -564,14 +648,11 @@ async function saveWorkspace(event) {
     const data = await api("/api/workspace", { method: "POST", body: { root } });
     state.root = data.root;
     state.projects = data.projects;
-    state.selected = ".";
+    state.selected = ALL_TASKS;
     $("#workspace-dialog").close();
     renderProjectOptions();
-    const known = new Set(state.projects.map((project) => project.id));
-    const preferred = storedProject();
-    const selected =
-      preferred && known.has(preferred) ? preferred : state.projects[0]?.id ?? ".";
-    await selectProject(selected, { persist: false });
+    updateAllTasksCount();
+    await selectProject(ALL_TASKS);
     showToast(`工作区：${data.root}`);
   } catch (error) {
     const box = $("#workspace-error");
@@ -618,6 +699,9 @@ async function createProject(event) {
 
 function bindEvents() {
   $("#settings").addEventListener("click", openWorkspaceDialog);
+  $("#all-tasks").addEventListener("click", () => {
+    selectProject(ALL_TASKS).catch((error) => showToast(error.message, true));
+  });
   $("#workspace-form").addEventListener("submit", saveWorkspace);
   $("#board").addEventListener("click", (event) => {
     const add = event.target.closest("[data-add-status]");
@@ -648,6 +732,7 @@ function bindEvents() {
   }
   $("#task-dialog").addEventListener("close", () => {
     state.editingTaskId = null;
+    state.editingProject = null;
   });
   document.addEventListener("keydown", (event) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
@@ -675,12 +760,7 @@ async function init() {
       return;
     }
     await refreshProjects();
-    const known = new Set(state.projects.map((project) => project.id));
-    let selected = storedProject();
-    if (!selected || !known.has(selected)) {
-      selected = state.projects[0]?.id ?? ".";
-    }
-    await selectProject(selected, { persist: false });
+    await selectProject(ALL_TASKS);
   } catch (error) {
     showToast("加载失败", true);
     showToast(error.message, true);

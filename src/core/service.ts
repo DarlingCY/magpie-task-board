@@ -3,6 +3,8 @@ import { TaskBoardWorkspace } from "./projects.ts";
 import {
   BoardError,
   groupColumns,
+  TASK_STATUSES,
+  type AllTasksBoardView,
   type BoardView,
   type Comment,
   type NewTaskInput,
@@ -10,6 +12,7 @@ import {
   type Task,
   type TaskPatch,
   type TaskStatus,
+  type TaskWithProject,
 } from "./types.ts";
 
 export interface TaskBoardServiceOptions {
@@ -75,6 +78,32 @@ export class TaskBoardService {
       exists,
       columns: groupColumns(board.tasks),
     };
+  }
+
+  async getAllTasksBoard(): Promise<AllTasksBoardView> {
+    const projects = await this.listProjects();
+    const columns = TASK_STATUSES.map((status) => ({
+      status,
+      tasks: [] as TaskWithProject[],
+    }));
+    let exists = false;
+    for (const project of projects) {
+      const view = await this.getBoard(project.id);
+      if (!view.exists) continue;
+      exists = true;
+      for (const column of view.columns) {
+        const target = columns.find((item) => item.status === column.status);
+        if (!target) continue;
+        for (const task of column.tasks) {
+          target.tasks.push({
+            ...task,
+            projectId: project.id,
+            projectName: project.name,
+          });
+        }
+      }
+    }
+    return { title: "所有任务", exists, columns };
   }
 
   createProject(name: string, directory?: string): Promise<ProjectInfo> {

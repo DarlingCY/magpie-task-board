@@ -14,10 +14,17 @@
     <div class="app">
       <aside class="rail">
         <div class="rail-head">
-          <span class="brand-mark" aria-hidden="true">▤</span>
-          <div class="rail-title">
-            <strong>任务看板</strong>
-          </div>
+          <button
+            id="all-tasks"
+            class="project rail-all"
+            type="button"
+            data-project-id="*"
+            aria-label="所有任务"
+          >
+            <span class="brand-mark" aria-hidden="true">▤</span>
+            <span class="project-name">所有任务</span>
+            <span id="all-count" class="project-count" hidden></span>
+          </button>
         </div>
 
         <div class="rail-section rail-projects">
@@ -88,6 +95,7 @@
         </div>
         <h3 class="card-title"></h3>
         <div class="card-meta">
+          <span class="card-project" hidden></span>
           <span class="comment-count" hidden></span>
           <time class="card-updated"></time>
         </div>
@@ -122,6 +130,10 @@
               autocomplete="off"
               placeholder="需要做什么？"
             />
+          </label>
+          <label id="task-project-field" class="field" hidden>
+            <span class="field-label">项目</span>
+            <select id="task-project"></select>
           </label>
           <div class="field-row">
             <label class="field">

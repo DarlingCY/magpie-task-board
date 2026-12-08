@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { startBoardServer, type BoardServer } from "../src/server/app.ts";
-import type { BoardView, Comment, ProjectInfo, Task } from "../src/core/types.ts";
+import type { AllTasksBoardView, BoardView, Comment, ProjectInfo, Task } from "../src/core/types.ts";
 import { cleanup, tempDir } from "./helpers.ts";
 
 const dirs: string[] = [];
@@ -164,6 +164,48 @@ describe("HTTP board UI server", () => {
     );
   });
 
+  test("merges every board into an all-tasks view", async () => {
+    const { server } = await makeServer();
+
+    const empty = await request<AllTasksBoardView>(server, "/api/board?all=1");
+    expect(empty.status).toBe(200);
+    expect(empty.data.exists).toBe(false);
+
+    await request(server, "/api/projects", {
+      method: "POST",
+      body: { name: "Root", directory: "." },
+    });
+    await request(server, "/api/projects", {
+      method: "POST",
+      body: { name: "Site", directory: "site" },
+    });
+    await request(server, "/api/tasks?project=.", {
+      method: "POST",
+      body: { title: "Root task" },
+    });
+    await request(server, "/api/tasks?project=site", {
+      method: "POST",
+      body: { title: "Site task", status: "done" },
+    });
+
+    const all = await request<AllTasksBoardView>(server, "/api/board?all=1");
+    expect(all.status).toBe(200);
+    expect(all.data.title).toBe("所有任务");
+    expect(all.data.exists).toBe(true);
+    expect(all.data.columns.map((column) => column.status)).toEqual([
+      "todo",
+      "in-progress",
+      "done",
+    ]);
+    expect(
+      all.data.columns.flatMap((column) =>
+        column.tasks.map((task) => [task.title, task.projectId, task.projectName]),
+      ),
+    ).toEqual([
+      ["Root task", ".", "Root"],
+      ["Site task", "site", "Site"],
+    ]);
+  });
 
   test("reports validation, missing projects and path escapes", async () => {
     const { server } = await makeServer();

@@ -410,6 +410,9 @@ async function handleApi(
   }
 
   if (segments[1] === "board" && segments.length === 2 && method === "GET") {
+    if (url.searchParams.get("all") === "1") {
+      return json(await boards.service().getAllTasksBoard());
+    }
     return json(await boards.service().getBoard(project));
   }
 

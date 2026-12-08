@@ -52,6 +52,17 @@ export interface BoardView {
   columns: Column[];
 }
 
+export interface TaskWithProject extends Task {
+  projectId: string;
+  projectName: string;
+}
+
+export interface AllTasksBoardView {
+  title: string;
+  exists: boolean;
+  columns: Array<{ status: TaskStatus; tasks: TaskWithProject[] }>;
+}
+
 export interface ProjectCounts {
   todo: number;
   "in-progress": number;

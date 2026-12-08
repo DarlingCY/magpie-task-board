@@ -166,6 +166,13 @@ code {
   padding: 0 4px 10px;
 }
 
+.rail-all {
+  gap: 9px;
+  padding: 4px 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
 .brand-mark {
   display: grid;
   place-items: center;
@@ -176,18 +183,6 @@ code {
   color: var(--accent-fg);
   font-size: 15px;
   line-height: 1;
-}
-
-.rail-title {
-  min-width: 0;
-  flex: 1;
-}
-
-.rail-title strong {
-  display: block;
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.3;
 }
 
 .rail-section {
@@ -230,7 +225,7 @@ code {
   width: 100%;
   padding: 5px 6px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--fg-2);
   text-align: left;
@@ -243,7 +238,8 @@ code {
 }
 
 .project.active {
-  background: var(--sel);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
   color: var(--fg);
 }
 
@@ -480,6 +476,16 @@ code {
   margin-top: 8px;
   color: var(--muted);
   font-size: 11px;
+}
+
+.card-project {
+  min-width: 0;
+  max-width: 46%;
+  overflow: hidden;
+  color: var(--fg-2);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .comment-count {
