@@ -22,8 +22,9 @@ no install-time hook, so each install is one command; both are covered below.
   accent colour: the launcher passes Magpie's theme tokens, and the page keeps
   following live theme changes.
 - **A standalone web board** at `http://127.0.0.1:8787` for use outside Magpie.
-- **An MCP server** with nine tools: list/read/create projects, list/read/
-  create/update/move/delete tasks, and add/delete comments.
+- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with nine tools:
+  list/read/create projects, list/read/create/update/move/delete tasks, and
+  add/delete comments. A stdio entry remains for command-only clients.
 - **A Library plugin** whose import registers the MCP server in Magpie and
   writes it into the agents you choose.
 - **An agent skill** at `skills/taskboard/SKILL.md` so agents know when and how
@@ -180,24 +181,38 @@ Environment variables: `TASKBOARD_ROOT` sets the default workspace root and
 
 ## MCP server
 
-The server speaks newline-delimited JSON-RPC 2.0 over stdio and writes nothing
-but protocol messages to stdout. Magpie's plugin import wires it up for you;
-for any other client, use the bundled entry:
+The MCP server is offered over **Streamable HTTP** at
+`http://127.0.0.1:3478/mcp`, on the same service that serves the page. The
+Library plugin's `.mcp.json` registers that URL; the service must be running,
+which it is while Magpie runs the page plugin, or when the standalone board is
+running:
+
+```sh
+node dist/taskboard.mjs serve /path/to/workspace --port 8787
+# MCP at http://127.0.0.1:8787/mcp
+```
+
+A client configuration is just the URL:
 
 ```json
 {
   "mcpServers": {
     "taskboard": {
-      "command": "node",
-      "args": ["/absolute/path/to/magpie-task-board/dist/mcp.mjs", "--root", "/path/to/workspace"]
+      "type": "http",
+      "url": "http://127.0.0.1:3478/mcp"
     }
   }
 }
 ```
 
-Point `--root` at a single project folder to work project-locally, or at a
-workspace folder and pass `project` to the tools. With no `--root`, the server
-uses the current working directory.
+The endpoint takes one JSON-RPC message per POST (notifications are answered
+with 202) and replies with JSON. It listens on loopback only and refuses
+requests that carry a browser `Origin`.
+
+The stdio transport remains available for clients that need a command:
+`taskboard-mcp` / `dist/mcp.mjs` with `--root <dir>`. Point `--root` at a
+project folder to work project-locally, or at a workspace folder and pass
+`project` to the tools.
 
 ### Tools
 
@@ -313,9 +328,9 @@ web UI, so both surfaces consume and produce identical files.
   headings in the intro or task descriptions.
 - Magpie's sync carries the plugin record and MCP entry, not the boards; boards
   travel with each project's Git repository or folder sync.
-- The MCP server needs `node` on the agent's `PATH`. If a computer has it
-  elsewhere, override the command with
-  `magpie library mcp here taskboard <node> ${CLAUDE_PLUGIN_ROOT}/dist/mcp.mjs`.
+- The HTTP MCP endpoint lives inside the board service, so it is available
+  while Magpie runs the page plugin (or `taskboard serve` runs). The optional
+  stdio entry needs `node` on the agent's `PATH`.
 
 ## License
 
