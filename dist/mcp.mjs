@@ -1184,6 +1184,7 @@ var package_default = {
   version: "0.1.0",
   description: "Project-local TaskBoard.md task board: To Do / In Progress / Done columns, comments, a web UI, and a Magpie Library plugin that registers the MCP server automatically",
   type: "module",
+  main: "./index.mjs",
   license: "MIT",
   author: "DarlingCY",
   homepage: "https://github.com/DarlingCY/magpie-task-board",
@@ -1197,6 +1198,8 @@ var package_default = {
     "markdown",
     "mcp",
     "magpie",
+    "magpie-plugin",
+    "magpie-page",
     "claude-plugin"
   ],
   bin: {
@@ -1208,10 +1211,30 @@ var package_default = {
     "src",
     ".claude-plugin",
     ".mcp.json",
+    "index.mjs",
+    "page",
     "skills",
     "README.md",
     "LICENSE"
   ],
+  magpie: {
+    name: "Task Board",
+    summary: {
+      en: "Project TaskBoard.md boards in magpie's sidebar: To Do, In Progress, Done, with comments.",
+      zh: "在 magpie 侧栏打开项目的 TaskBoard.md 看板：待办、进行中、完成，支持评论。"
+    },
+    page: {
+      title: "Task Board",
+      titles: {
+        zh: "任务看板"
+      },
+      file: "page/index.html",
+      icon: "page/icon.svg"
+    },
+    options: {
+      port: 3478
+    }
+  },
   scripts: {
     build: "bun scripts/build.mjs",
     serve: "node dist/taskboard.mjs serve",

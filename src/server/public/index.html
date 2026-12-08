@@ -18,6 +18,9 @@
         </div>
       </div>
       <div class="toolbar">
+        <button id="workspace" class="btn ghost" type="button" title="Change workspace folder">
+          Workspace
+        </button>
         <label class="field inline">
           <span class="field-label">Project</span>
           <select id="project-select" aria-label="Project"></select>
@@ -213,6 +216,50 @@
             Cancel
           </button>
           <button class="btn primary" type="submit">Create project</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="workspace-dialog" class="dialog dialog-small">
+      <form id="workspace-form">
+        <header class="dialog-header">
+          <div>
+            <p class="eyebrow">Workspace</p>
+            <h2>Choose a folder</h2>
+          </div>
+          <button
+            class="icon-btn"
+            type="button"
+            data-close-dialog="workspace-dialog"
+            aria-label="Close"
+          >
+            ×
+          </button>
+        </header>
+        <div class="dialog-body">
+          <label class="field">
+            <span class="field-label">Folder</span>
+            <input
+              id="workspace-path"
+              type="text"
+              required
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="C:\Users\me\Projects"
+            />
+          </label>
+          <p class="hint">
+            Task boards are discovered in this folder and up to two levels
+            below it.
+          </p>
+          <p id="workspace-error" class="form-error" hidden></p>
+        </div>
+        <footer class="dialog-footer">
+          <span class="spacer"></span>
+          <button class="btn ghost" type="button" data-close-dialog="workspace-dialog">
+            Cancel
+          </button>
+          <button class="btn primary" type="submit">Use folder</button>
         </footer>
       </form>
     </dialog>

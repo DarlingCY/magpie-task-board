@@ -12,6 +12,7 @@ await mkdir(dist, { recursive: true });
 for (const [entry, output] of [
   ["src/mcp/bin.ts", "mcp.mjs"],
   ["src/cli.ts", "taskboard.mjs"],
+  ["src/service/index.ts", "service.mjs"],
 ]) {
   const result = await Bun.build({
     entrypoints: [join(root, entry)],
@@ -31,4 +32,4 @@ await cp(join(root, "src", "server", "public"), join(dist, "public"), {
   recursive: true,
 });
 
-console.log("Built dist/mcp.mjs, dist/taskboard.mjs, dist/public/");
+console.log("Built dist/mcp.mjs, dist/taskboard.mjs, dist/service.mjs, dist/public/");

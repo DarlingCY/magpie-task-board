@@ -662,6 +662,12 @@ textarea {
   flex: 1;
 }
 
+.dialog-body .hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .form-error {
   margin: 0;
   padding: 9px 11px;

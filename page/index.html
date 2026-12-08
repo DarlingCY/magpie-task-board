@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Task Board</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        font: 14px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: var(--magpie-bg, Canvas);
+        color: var(--magpie-fg, CanvasText);
+      }
+      .card {
+        width: min(420px, 100%);
+        padding: 22px 24px;
+        border: 1px solid var(--magpie-border, rgba(127, 127, 127, 0.28));
+        border-radius: 14px;
+        background: var(--magpie-surface, transparent);
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 18px;
+      }
+      p {
+        margin: 0 0 12px;
+        color: var(--magpie-muted, GrayText);
+      }
+      a {
+        color: var(--magpie-accent, LinkText);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>Task Board</h1>
+      <p id="status">Opening the board…</p>
+      <p><a id="open" href="http://127.0.0.1:3478/">Open the board</a></p>
+    </div>
+    <script src="_magpie/bridge.js"></script>
+    <script src="boot.js"></script>
+  </body>
+</html>

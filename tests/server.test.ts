@@ -192,4 +192,98 @@ describe("HTTP board UI server", () => {
     });
     expect(malformed.status).toBe(400);
   });
+
+  test("switches the workspace folder", async () => {
+    const first = await tempDir();
+    const second = await tempDir();
+    dirs.push(first, second);
+    const server = await startBoardServer({ root: first, port: 0 });
+    servers.push(server);
+
+    const before = await request<{ root: string; configured: boolean }>(
+      server,
+      "/api/workspace",
+    );
+    expect(before.data).toEqual({ root: first, configured: true });
+
+    const switched = await request<{ root: string; projects: ProjectInfo[] }>(
+      server,
+      "/api/workspace",
+      { method: "POST", body: { root: second } },
+    );
+    expect(switched.status).toBe(200);
+    expect(switched.data.root).toBe(second);
+    expect(switched.data.projects).toEqual([]);
+
+    const missing = await request<{ error: string }>(server, "/api/workspace", {
+      method: "POST",
+      body: { root: join(second, "nope") },
+    });
+    expect(missing.status).toBe(400);
+  });
+
+  test("starts unconfigured and remembers a chosen workspace", async () => {
+    const base = await tempDir();
+    const workspace = await tempDir();
+    dirs.push(base, workspace);
+    const file = join(base, "workspace.json");
+    const server = await startBoardServer({ port: 0, workspaceFile: file });
+    servers.push(server);
+
+    const empty = await request<{ root: null; configured: boolean }>(
+      server,
+      "/api/workspace",
+    );
+    expect(empty.data).toEqual({ root: null, configured: false });
+    expect((await request(server, "/api/projects")).data).toEqual({
+      root: null,
+      projects: [],
+    });
+
+    const chosen = await request<{ root: string }>(server, "/api/workspace", {
+      method: "POST",
+      body: { root: workspace },
+    });
+    expect(chosen.status).toBe(200);
+    expect(JSON.parse(await Bun.file(file).text()).root).toBe(workspace);
+
+    server.stop();
+    servers.splice(servers.indexOf(server), 1);
+    const restarted = await startBoardServer({ port: 0, workspaceFile: file });
+    servers.push(restarted);
+    expect(
+      (await request<{ root: string; configured: boolean }>(restarted, "/api/workspace"))
+        .data,
+    ).toEqual({ root: workspace, configured: true });
+  });
+
+  test("requires the session cookie when a token is set", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    const server = await startBoardServer({
+      root,
+      port: 0,
+      token: "secret-token",
+    });
+    servers.push(server);
+
+    expect((await fetch(`${server.url}/api/projects`)).status).toBe(401);
+    const page = await fetch(server.url);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("set-cookie")).toContain("tb_session=secret-token");
+    expect(
+      (
+        await fetch(`${server.url}/api/projects`, {
+          headers: { cookie: "tb_session=secret-token" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await fetch(`${server.url}/api/projects`, {
+          headers: { cookie: "tb_session=other" },
+        })
+      ).status,
+    ).toBe(401);
+  });
 });

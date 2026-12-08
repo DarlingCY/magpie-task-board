@@ -2,13 +2,14 @@
 
 // src/cli.ts
 import { spawn } from "node:child_process";
-import { resolve as resolve3 } from "node:path";
+import { resolve as resolve4 } from "node:path";
 // package.json
 var package_default = {
   name: "magpie-task-board",
   version: "0.1.0",
   description: "Project-local TaskBoard.md task board: To Do / In Progress / Done columns, comments, a web UI, and a Magpie Library plugin that registers the MCP server automatically",
   type: "module",
+  main: "./index.mjs",
   license: "MIT",
   author: "DarlingCY",
   homepage: "https://github.com/DarlingCY/magpie-task-board",
@@ -22,6 +23,8 @@ var package_default = {
     "markdown",
     "mcp",
     "magpie",
+    "magpie-plugin",
+    "magpie-page",
     "claude-plugin"
   ],
   bin: {
@@ -33,10 +36,30 @@ var package_default = {
     "src",
     ".claude-plugin",
     ".mcp.json",
+    "index.mjs",
+    "page",
     "skills",
     "README.md",
     "LICENSE"
   ],
+  magpie: {
+    name: "Task Board",
+    summary: {
+      en: "Project TaskBoard.md boards in magpie's sidebar: To Do, In Progress, Done, with comments.",
+      zh: "在 magpie 侧栏打开项目的 TaskBoard.md 看板：待办、进行中、完成，支持评论。"
+    },
+    page: {
+      title: "Task Board",
+      titles: {
+        zh: "任务看板"
+      },
+      file: "page/index.html",
+      icon: "page/icon.svg"
+    },
+    options: {
+      port: 3478
+    }
+  },
   scripts: {
     build: "bun scripts/build.mjs",
     serve: "node dist/taskboard.mjs serve",
@@ -1428,26 +1451,69 @@ async function runMcpServer(options, io = { input: process.stdin, output: proces
 }
 
 // src/server/app.ts
-import { readFile as readFile3 } from "node:fs/promises";
+import { mkdir as mkdir3, readFile as readFile3, stat as stat3, writeFile as writeFile2 } from "node:fs/promises";
 import { createServer } from "node:http";
+import { dirname as dirname2, resolve as resolve3 } from "node:path";
 var SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
-  "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'"
+  "x-taskboard": "magpie-task-board",
+  "content-security-policy": "default-src 'self' http://127.0.0.1 http://localhost; script-src 'self' http://127.0.0.1 http://localhost; style-src 'self' http://127.0.0.1 http://localhost; img-src 'self' http://127.0.0.1 http://localhost data:; connect-src 'self' http://127.0.0.1 http://localhost"
 };
+var SESSION_COOKIE = "tb_session";
 async function startBoardServer(options) {
   const assets = await loadAssets();
-  const service = new TaskBoardService({
-    root: options.root,
+  const saved = options.root ? null : await readSavedRoot(options.workspaceFile);
+  const state = { root: options.root ? resolve3(options.root) : saved };
+  let service = state.root ? new TaskBoardService({
+    root: state.root,
     defaultProject: options.defaultProject
-  });
+  }) : null;
+  const boards = {
+    root: () => state.root,
+    service: () => {
+      if (!service) {
+        throw new BoardError("invalid", "Choose a workspace folder first.");
+      }
+      return service;
+    },
+    async setRoot(next) {
+      state.root = next;
+      service = new TaskBoardService({
+        root: next,
+        defaultProject: options.defaultProject
+      });
+      await saveWorkspace(options.workspaceFile, next);
+      return service;
+    }
+  };
+  let actualPort = 0;
+  const guard = (request) => {
+    if (!options.token)
+      return null;
+    const host = request.headers.get("host");
+    const allowed = host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}` || host === `[::1]:${actualPort}`;
+    if (!allowed)
+      return new Response("Forbidden", { status: 403 });
+    if (new URL(request.url).pathname.startsWith("/api/") && !hasSession(request, options.token)) {
+      return json({ error: "Unauthorized." }, 401);
+    }
+    return null;
+  };
   const handler = async (request) => {
+    const denial = guard(request);
+    if (denial)
+      return denial;
     const url = new URL(request.url);
     try {
       if (url.pathname.startsWith("/api/")) {
-        return await handleApi(request, url, service);
+        return await handleApi(request, url, boards);
       }
-      return serveAsset(request, url, assets);
+      const response = serveAsset(request, url, assets);
+      if (options.token && (url.pathname === "/" || url.pathname === "/index.html")) {
+        response.headers.append("set-cookie", `${SESSION_COOKIE}=${options.token}; HttpOnly; SameSite=Strict; Path=/`);
+      }
+      return response;
     } catch (error) {
       return errorResponse2(error);
     }
@@ -1469,16 +1535,38 @@ async function startBoardServer(options) {
   });
   await listening.promise;
   const address = server.address();
-  const port = address && typeof address === "object" ? address.port : 0;
+  actualPort = address && typeof address === "object" ? address.port : 0;
   const browserHost = hostname === "0.0.0.0" || hostname === "::" ? "localhost" : hostname;
   return {
-    url: `http://${browserHost}:${port}`,
-    port,
+    url: `http://${browserHost}:${actualPort}`,
+    port: actualPort,
     stop() {
       server.closeAllConnections();
       server.close();
     }
   };
+}
+function hasSession(request, token) {
+  const cookie = request.headers.get("cookie") ?? "";
+  return cookie.split(";").some((part) => part.trim() === `${SESSION_COOKIE}=${token}`);
+}
+async function readSavedRoot(file) {
+  if (!file)
+    return null;
+  try {
+    const parsed = JSON.parse(await readFile3(file, "utf8"));
+    const value = isRecord(parsed) ? parsed.root : undefined;
+    return typeof value === "string" && value.trim() ? resolve3(value.trim()) : null;
+  } catch {
+    return null;
+  }
+}
+async function saveWorkspace(file, root) {
+  if (!file)
+    return;
+  await mkdir3(dirname2(file), { recursive: true });
+  await writeFile2(file, `${JSON.stringify({ root }, null, 2)}
+`, "utf8");
 }
 async function respond(incoming, outgoing, handler) {
   try {
@@ -1554,7 +1642,7 @@ function serveAsset(request, url, assets) {
     }
   });
 }
-async function handleApi(request, url, service) {
+async function handleApi(request, url, boards) {
   let segments;
   try {
     segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -1563,12 +1651,40 @@ async function handleApi(request, url, service) {
   }
   const project = url.searchParams.get("project")?.trim() || undefined;
   const method = request.method;
+  if (segments[1] === "workspace") {
+    if (method === "GET") {
+      const root = boards.root();
+      return json({ root, configured: root !== null });
+    }
+    if (method === "POST") {
+      const body = await readJsonBody(request);
+      const value = typeof body.root === "string" ? body.root.trim() : "";
+      if (!value) {
+        throw new BoardError("invalid", "Workspace folder is required.");
+      }
+      const target = resolve3(value);
+      const info = await stat3(target).catch(() => null);
+      if (!info?.isDirectory()) {
+        throw new BoardError("invalid", `Not a folder: ${target}`);
+      }
+      const service = await boards.setRoot(target);
+      return json({
+        root: target,
+        configured: true,
+        projects: await service.listProjects()
+      });
+    }
+    return methodNotAllowed();
+  }
   if (segments[1] === "health" && method === "GET") {
-    return json({ ok: true, root: service.root });
+    return json({ ok: true, root: boards.root() });
   }
   if (segments[1] === "projects") {
     if (method === "GET") {
-      return json({ root: service.root, projects: await service.listProjects() });
+      const root = boards.root();
+      if (!root)
+        return json({ root: null, projects: [] });
+      return json({ root, projects: await boards.service().listProjects() });
     }
     if (method === "POST") {
       const body = await readJsonBody(request);
@@ -1577,14 +1693,15 @@ async function handleApi(request, url, service) {
         throw new BoardError("invalid", "Project name is required.");
       }
       const directory = typeof body.directory === "string" ? body.directory : undefined;
-      return json(await service.createProject(name, directory), 201);
+      return json(await boards.service().createProject(name, directory), 201);
     }
     return methodNotAllowed();
   }
   if (segments[1] === "board" && segments.length === 2 && method === "GET") {
-    return json(await service.getBoard(project));
+    return json(await boards.service().getBoard(project));
   }
   if (segments[1] === "tasks") {
+    const service = boards.service();
     if (segments.length === 2 && method === "POST") {
       const input = readNewTaskInput(await readJsonBody(request));
       return json(await service.createTask(project, input), 201);
@@ -1625,6 +1742,10 @@ async function handleApi(request, url, service) {
   return json({ error: "Not found." }, 404);
 }
 async function readJsonBody(request) {
+  const type = request.headers.get("content-type") ?? "";
+  if (!type.toLowerCase().startsWith("application/json")) {
+    throw new BoardError("invalid", "Content-Type must be application/json.");
+  }
   const text = await request.text();
   if (text.length > 512 * 1024) {
     throw new BoardError("invalid", "Request body is too large.");
@@ -1727,7 +1848,7 @@ function numberFlag(flags, name, fallback) {
   return parsed;
 }
 function rootFor(args, fallback) {
-  return resolve3(args.positional[0] ?? stringFlag(args.flags, "root") ?? process.env.TASKBOARD_ROOT ?? fallback ?? process.cwd());
+  return resolve4(args.positional[0] ?? stringFlag(args.flags, "root") ?? process.env.TASKBOARD_ROOT ?? fallback ?? process.cwd());
 }
 async function serve(args) {
   const root = rootFor(args, undefined);

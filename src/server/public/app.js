@@ -86,8 +86,9 @@ function relativeBoardPath(project) {
 
 async function refreshProjects() {
   const data = await api("/api/projects");
-  state.root = data.root;
+  state.root = data.root ?? "";
   state.projects = data.projects;
+  $("#new-project").disabled = !state.root;
   renderProjectOptions();
 }
 
@@ -530,6 +531,44 @@ async function createWorkspaceBoard() {
   }
 }
 
+function openWorkspaceDialog() {
+  $("#workspace-path").value = state.root || "";
+  $("#workspace-error").hidden = true;
+  const dialog = $("#workspace-dialog");
+  if (!dialog.open) dialog.showModal();
+  $("#workspace-path").focus();
+  $("#workspace-path").select();
+}
+
+async function saveWorkspace(event) {
+  event.preventDefault();
+  const root = $("#workspace-path").value.trim();
+  if (!root) return;
+  const submit = $("#workspace-form button[type='submit']");
+  submit.disabled = true;
+  $("#workspace-error").hidden = true;
+  try {
+    const data = await api("/api/workspace", { method: "POST", body: { root } });
+    state.root = data.root;
+    state.projects = data.projects;
+    state.selected = ".";
+    $("#workspace-dialog").close();
+    renderProjectOptions();
+    const known = new Set(state.projects.map((project) => project.id));
+    const preferred = localStorage.getItem(STORAGE_KEY);
+    const selected =
+      preferred && known.has(preferred) ? preferred : state.projects[0]?.id ?? ".";
+    await selectProject(selected, { persist: false });
+    showToast(`Workspace: ${data.root}`);
+  } catch (error) {
+    const box = $("#workspace-error");
+    box.textContent = error.message;
+    box.hidden = false;
+  } finally {
+    submit.disabled = false;
+  }
+}
+
 function openProjectDialog() {
   $("#project-name").value = "";
   $("#project-directory").value = "";
@@ -565,6 +604,8 @@ async function createProject(event) {
 }
 
 function bindEvents() {
+  $("#workspace").addEventListener("click", openWorkspaceDialog);
+  $("#workspace-form").addEventListener("submit", saveWorkspace);
   $("#project-select").addEventListener("change", (event) => {
     selectProject(event.target.value).catch((error) => showToast(error.message, true));
   });
@@ -619,6 +660,15 @@ function bindEvents() {
 async function init() {
   bindEvents();
   try {
+    const workspace = await api("/api/workspace");
+    state.root = workspace.root ?? "";
+    if (!workspace.configured) {
+      $("#board-path").textContent = "No workspace";
+      setStatus("Choose a workspace folder");
+      renderProjectOptions();
+      openWorkspaceDialog();
+      return;
+    }
     await refreshProjects();
     const known = new Set(state.projects.map((project) => project.id));
     let selected = localStorage.getItem(STORAGE_KEY);

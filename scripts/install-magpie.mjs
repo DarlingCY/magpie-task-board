@@ -55,6 +55,8 @@ if (action !== "remove") {
     "dist",
     ".claude-plugin",
     ".mcp.json",
+    "index.mjs",
+    "page",
     "skills",
     "package.json",
     "README.md",
@@ -65,27 +67,38 @@ if (action !== "remove") {
   console.log(`Staged runtime files in ${stage}`);
 }
 
-const command =
-  action === "remove"
-    ? ["library", "plugin", "rm", "magpie-task-board"]
-    : ["library", "plugin", "import", stage, `agents=${agents}`];
-
 const magpie = findMagpie();
-console.log(`> ${magpie} ${command.join(" ")}`);
-const result = spawnSync(magpie, command, { stdio: "inherit" });
-if (result.error) {
-  console.error(
-    `Could not run Magpie (${result.error.message}). Set MAGPIE_BIN to the magpie executable.`,
-  );
-  process.exit(1);
+const pageSource = flag("--page-source", source);
+const withPage = action !== "remove" && !args.includes("--no-page");
+
+function run(command, { optional = false } = {}) {
+  console.log(`> ${magpie} ${command.join(" ")}`);
+  const result = spawnSync(magpie, command, { stdio: "inherit" });
+  if (result.error) {
+    console.error(
+      `Could not run Magpie (${result.error.message}). Set MAGPIE_BIN to the magpie executable.`,
+    );
+    process.exit(1);
+  }
+  if (result.status !== 0 && !optional) process.exit(result.status ?? 1);
 }
-if (result.status !== 0) process.exit(result.status ?? 1);
 
-if (action !== "remove") {
-  console.log(`
-The MCP server is registered in Magpie's Library and written into the agents
-above at import time. Restart or reload those agents to pick it up.
+if (action === "remove") {
+  run(["library", "plugin", "rm", "magpie-task-board"], { optional: true });
+  run(["plugin", "rm", "magpie-task-board"], { optional: true });
+  process.exit(0);
+}
 
+if (withPage) {
+  run(["plugin", "add", pageSource]);
+}
+run(["library", "plugin", "import", stage, `agents=${agents}`]);
+
+console.log(`
+The sidebar page and the MCP server are installed. Restart or reload the
+agents to pick up the MCP server; the page appears under Plugins in the
+sidebar after Magpie reloads the plugin.
+
+  magpie plugin list --json
   magpie library mcp show taskboard
   magpie library plugin list --json`);
-}

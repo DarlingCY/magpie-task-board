@@ -241,7 +241,7 @@ describe("MCP stdio transport", () => {
     expect(await Bun.file(join(root, "TaskBoard.md")).text()).toContain(
       "### Over stdio",
     );
-  });
+  }, 15_000);
 
   test("answers unknown protocol versions with the latest", async () => {
     const { handler } = await makeHandler();

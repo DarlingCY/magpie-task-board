@@ -5,40 +5,66 @@ A local-first task board for project folders. Tasks live in a plain
 Done columns with comments, and an MCP server lets Magpie or any other MCP
 client read and update the same file.
 
-The repository is also a **Magpie Library plugin**: importing it registers the
-`taskboard` MCP server in Magpie's Library and writes it into the agents you
-choose. Magpie has no install-time hook, so the import itself is the install
-step — there is nothing else to register by hand.
+The repository ships two Magpie integrations that share the same `TaskBoard.md`
+files: a **sidebar page** (a provider plugin that starts a local service) and a
+**Library plugin** (the `taskboard` MCP server plus an agent skill). Magpie has
+no install-time hook, so each install is one command; both are covered below.
 
 ## What you get
 
 - **`TaskBoard.md` as the only store.** One board per project, discovered under
   a workspace root (root plus two folders deep).
-- **Web board** at `http://127.0.0.1:8787`: project switcher, To Do / In
-  Progress / Done columns, drag and drop, task dialog, priorities, tags,
-  descriptions, and comments.
-- **MCP server** with nine tools: list/read/create projects, list/read/create/
-  update/move/delete tasks, and add/delete comments.
-- **Automatic Magpie registration** through `.claude-plugin/plugin.json` and
-  `.mcp.json`.
-- **Agent skill** at `skills/taskboard/SKILL.md` so agents know when and how to
-  use the board.
-- **Atomic, locked writes** so the UI and agents can work at the same time.
-- **No runtime dependencies.** The MCP server and CLI ship as bundled ESM and
-  run on Node 20+.
+- **A task board page in Magpie's sidebar** (Plugins → Task Board), with a
+  workspace picker, project switcher, To Do / In Progress / Done columns, drag
+  and drop, priorities, tags, descriptions, and comments.
+- **A standalone web board** at `http://127.0.0.1:8787` for use outside Magpie.
+- **An MCP server** with nine tools: list/read/create projects, list/read/
+  create/update/move/delete tasks, and add/delete comments.
+- **A Library plugin** whose import registers the MCP server in Magpie and
+  writes it into the agents you choose.
+- **An agent skill** at `skills/taskboard/SKILL.md` so agents know when and how
+  to use the board.
+- **Atomic, locked writes** so the page, the standalone board, and agents can
+  work at the same time.
+- **No runtime dependencies.** The MCP server, CLI, and page service ship as
+  bundled ESM.
 
-The board UI is a local web page rather than a page inside Magpie's window:
-Magpie plugin pages are sandboxed with no network access, so they cannot read a
-project's files. The UI and the MCP server share the same parser and writer, so
-both surfaces produce identical `TaskBoard.md` files.
+The page is a launcher plus a local service: Magpie plugin pages are sandboxed
+with no network, so `page/index.html` only reads the `port` option and navigates
+its frame to `127.0.0.1:<port>`. The page, the standalone board, and the MCP
+server share one parser and writer, so every surface produces identical
+`TaskBoard.md` files.
 
 ## Install in Magpie
 
+### The sidebar page
+
 ```sh
-# From this checkout (builds are committed; run `bun run build` after edits)
+magpie plugin add DarlingCY/magpie-task-board
+# or from a checkout:
+magpie plugin add C:\path\to\magpie-task-board
+```
+
+The tab **Task Board** (任务看板) appears under Plugins in the sidebar. The
+first time it opens, choose the folder that holds your projects; boards are
+found there and up to two levels below. The choice is kept in Magpie's config
+(`magpie-task-board/workspace.json`) and can be changed from the page's
+**Workspace** button.
+
+The plugin starts a small service on `127.0.0.1:3478` and the launcher
+navigates to it. If 3478 is taken, set the plugin's `port` option to another
+port; the launcher reads the same option. The service only accepts requests
+from its own page: a random session cookie, a Host check for loopback, and
+JSON-only writes.
+
+### The MCP server
+
+```sh
+# Both the page and the MCP server, from this checkout:
 node scripts/install-magpie.mjs --agents omp
 
-# Or straight from GitHub
+# MCP server only, or straight from GitHub:
+node scripts/install-magpie.mjs --agents omp --no-page
 magpie library plugin import DarlingCY/magpie-task-board agents=omp
 ```
 
@@ -50,7 +76,8 @@ agent's MCP configuration. Use `agents=omp,claude,codex` for several agents, or
 Check it:
 
 ```sh
-magpie library plugin list --json
+magpie plugin list --json          # page plugin
+magpie library plugin list --json  # Library plugin
 magpie library mcp show taskboard
 ```
 
@@ -59,27 +86,26 @@ up a new MCP server until it reloads.
 
 ### Where it appears in Magpie
 
-This is a **Library plugin** in the Claude plugin format, not a provider
-plugin. That has two consequences:
+| Surface | Where | What it is |
+| --- | --- | --- |
+| Sidebar page | Plugins → Task Board | the page plugin, installed with `magpie plugin add` |
+| Discover card | 插件 → 发现 → 非官方插件 · GitHub | the same repository, tagged `magpie-plugin` |
+| MCP server + skill | 资源库 → Claude 插件 | the Library plugin, installed with `magpie library plugin import` |
 
-- It is not listed in 插件 → 发现 (the Plugins search). That page installs
-  provider plugins from npm, the community registry, and GitHub repositories
-  tagged `magpie-plugin`; none of those is this repository, and installing it
-  from there would not register the board's MCP server.
-- It lives in 资源库 → Claude 插件. It shows in the installed list there
-  (name `magpie-task-board`) together with its `taskboard` MCP server and
-  `taskboard` skill. The search box on that tab queries Claude Code's official
-  marketplace, which does not contain this plugin, but it also filters the
-  installed list: search `task`, `board`, or `magpie`. Searching `taskboard`
-  does not match, because the installed name is `magpie-task-board`.
+The two installs are separate on purpose: the page is a provider plugin, while
+the MCP server must be a Library plugin to be written into agents. The install
+script above does both.
 
-To add it on another computer, paste `DarlingCY/magpie-task-board` into that
-tab's "Find plugins" source field (the one that takes `owner/repo`, a git
-address, or a folder) and install, or run the CLI command above.
+The Library tab's search box only queries Claude Code's official marketplace;
+it also filters the installed list. The installed name is `magpie-task-board`,
+so search `task`, `board`, or `magpie` — `taskboard` without the hyphen does
+not match.
 
-- **Update:** `node scripts/install-magpie.mjs --update` after pulling.
+- **Update:** `node scripts/install-magpie.mjs --update` after pulling (both
+  installs), or `magpie plugin add <path>` for the page alone.
 - **Remove:** `node scripts/install-magpie.mjs --remove`.
 - **Different Magpie binary:** set `MAGPIE_BIN` to the full path.
+- **Page from GitHub:** `--page-source DarlingCY/magpie-task-board`.
 
 The MCP server starts in the agent's working directory and uses that directory
 as its workspace root, so the board it reads is the project the agent is in.
