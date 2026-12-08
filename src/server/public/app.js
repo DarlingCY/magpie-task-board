@@ -175,6 +175,7 @@ async function loadBoard() {
 }
 
 function ensureProjectOption(project) {
+  if (state.projects.length === 0) return;
   const selector = `.project[data-project-id="${CSS.escape(project.id)}"]`;
   if (!document.querySelector(selector)) {
     $("#project-list").append(createProjectRow(project));
@@ -191,7 +192,7 @@ function renderHeader() {
   $("#board-file").textContent = path;
   $("#rail-path").textContent = path;
   $("#rail-path").title = board.boardPath;
-  $("#crumb-project").textContent = board.project.name;
+  $("#crumb-project").textContent = board.exists ? board.project.name : "New board";
   $("#new-task").disabled = !board.exists;
   $("#empty-board").hidden = board.exists;
   $("#board").hidden = !board.exists;
