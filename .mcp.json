@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "taskboard": {
-      "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/mcp.mjs"]
+      "type": "http",
+      "url": "http://127.0.0.1:3478/mcp"
     }
   }
 }

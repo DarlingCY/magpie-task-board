@@ -11,6 +11,7 @@ import {
   isTaskStatus,
   type TaskStatus,
 } from "../core/types.ts";
+import { createMcpHttpHandler } from "../mcp/http.ts";
 
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
@@ -85,6 +86,14 @@ export async function startBoardServer(
     },
   };
   let actualPort = 0;
+  const mcpHttp = createMcpHttpHandler({
+    root: () => boards.root(),
+    defaultProject: options.defaultProject,
+  });
+  const loopbackHost = (host: string | null) =>
+    host === `127.0.0.1:${actualPort}` ||
+    host === `localhost:${actualPort}` ||
+    host === `[::1]:${actualPort}`;
   const guard = (request: Request, url: URL): Response | null => {
     if (!options.token) return null;
     const host = request.headers.get("host");
@@ -106,6 +115,12 @@ export async function startBoardServer(
   const handler = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const origin = request.headers.get("origin");
+    if (url.pathname === "/mcp") {
+      if (!loopbackHost(request.headers.get("host")) || origin) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      return await mcpHttp(request);
+    }
     const denial = guard(request, url);
     if (denial) return withCors(denial, origin);
     try {

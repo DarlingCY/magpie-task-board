@@ -1455,6 +1455,80 @@ import { timingSafeEqual } from "node:crypto";
 import { mkdir as mkdir3, readFile as readFile3, stat as stat3, writeFile as writeFile2 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname as dirname2, resolve as resolve3 } from "node:path";
+
+// src/mcp/http.ts
+var MAX_BODY = 2 * 1024 * 1024;
+function rpcError(id, code, message) {
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }), {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    }
+  });
+}
+function createMcpHttpHandler(options) {
+  let cache = null;
+  const handlerFor = (root) => {
+    if (!cache || cache.root !== root) {
+      cache = {
+        root,
+        handle: createMcpHandler({
+          root,
+          defaultProject: options.defaultProject
+        })
+      };
+    }
+    return cache.handle;
+  };
+  return async (request) => {
+    if (request.method !== "POST") {
+      return new Response("Method not allowed", {
+        status: 405,
+        headers: { allow: "POST" }
+      });
+    }
+    const body = await request.text();
+    if (body.length > MAX_BODY) {
+      return rpcError(null, -32600, "Request body is too large.");
+    }
+    let message;
+    try {
+      message = JSON.parse(body);
+    } catch {
+      return rpcError(null, -32700, "Parse error.");
+    }
+    const batch = Array.isArray(message);
+    const messages = Array.isArray(message) ? message : [message];
+    const callsTools = messages.some((item) => isRecord(item) && item.method === "tools/call");
+    const root = options.root();
+    if (callsTools && !root) {
+      return rpcError(null, -32000, "请先选择工作区。");
+    }
+    const handle = handlerFor(root ?? process.cwd());
+    const responses = [];
+    for (const item of messages) {
+      const response = await handle(item);
+      if (response)
+        responses.push(response);
+    }
+    if (responses.length === 0) {
+      return new Response(null, {
+        status: 202,
+        headers: { "cache-control": "no-store" }
+      });
+    }
+    return new Response(JSON.stringify(batch ? responses : responses[0]), {
+      status: 200,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store"
+      }
+    });
+  };
+}
+
+// src/server/app.ts
 var SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
@@ -1490,6 +1564,11 @@ async function startBoardServer(options) {
     }
   };
   let actualPort = 0;
+  const mcpHttp = createMcpHttpHandler({
+    root: () => boards.root(),
+    defaultProject: options.defaultProject
+  });
+  const loopbackHost = (host) => host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}` || host === `[::1]:${actualPort}`;
   const guard = (request, url) => {
     if (!options.token)
       return null;
@@ -1511,6 +1590,12 @@ async function startBoardServer(options) {
   const handler = async (request) => {
     const url = new URL(request.url);
     const origin = request.headers.get("origin");
+    if (url.pathname === "/mcp") {
+      if (!loopbackHost(request.headers.get("host")) || origin) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      return await mcpHttp(request);
+    }
     const denial = guard(request, url);
     if (denial)
       return withCors(denial, origin);

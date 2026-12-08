@@ -1052,10 +1052,410 @@ function readTaskPatch(args) {
   }
   return patch;
 }
+function readProjectReference(value) {
+  if (value === undefined || value === null)
+    return;
+  if (typeof value !== "string") {
+    throw new BoardError("invalid", "project must be a string.");
+  }
+  return value.trim() || undefined;
+}
 
 // src/core/json.ts
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// src/mcp/tools.ts
+var PROJECT_SCHEMA = {
+  type: "string",
+  description: "Project id from list_projects, a directory, or a TaskBoard.md path. Defaults to the server's project (the workspace root)."
+};
+function textArg(args, key, label = key) {
+  const value = args[key];
+  if (typeof value !== "string" || !value.trim()) {
+    throw new BoardError("invalid", `${label} must be a non-empty string.`);
+  }
+  return value;
+}
+function optionalPosition(value) {
+  if (value === undefined || value === null)
+    return;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new BoardError("invalid", "position must be a number.");
+  }
+  return value;
+}
+function createTools(service) {
+  return [
+    {
+      name: "list_projects",
+      title: "List projects",
+      description: "List task board projects under the workspace root (each has a TaskBoard.md).",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      handler: async () => ({
+        root: service.root,
+        projects: await service.listProjects()
+      })
+    },
+    {
+      name: "get_board",
+      title: "Read a board",
+      description: "Read one project's board with tasks grouped into To Do, In Progress, and Done, including comments.",
+      inputSchema: {
+        type: "object",
+        properties: { project: PROJECT_SCHEMA },
+        additionalProperties: false
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      handler: async (args) => service.getBoard(readProjectReference(args.project))
+    },
+    {
+      name: "create_project",
+      title: "Create a project",
+      description: "Create a project folder with an empty TaskBoard.md under the workspace root.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Display name for the board." },
+          directory: {
+            type: "string",
+            description: "Optional folder relative to the workspace root (defaults to a slug of the name)."
+          }
+        },
+        required: ["name"],
+        additionalProperties: false
+      },
+      annotations: { destructiveHint: false, openWorldHint: false },
+      handler: async (args) => service.createProject(textArg(args, "name"), typeof args.directory === "string" ? args.directory : undefined)
+    },
+    {
+      name: "create_task",
+      title: "Create a task",
+      description: "Add a task to a board. New tasks default to the To Do column.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: PROJECT_SCHEMA,
+          title: { type: "string", description: "Short task title." },
+          description: {
+            type: "string",
+            description: "Optional Markdown description."
+          },
+          status: { type: "string", enum: [...TASK_STATUSES] },
+          priority: { type: "string", enum: [...PRIORITIES] },
+          tags: { type: "array", items: { type: "string" } }
+        },
+        required: ["title"],
+        additionalProperties: false
+      },
+      annotations: { destructiveHint: false, openWorldHint: false },
+      handler: async (args) => service.createTask(readProjectReference(args.project), readNewTaskInput(args))
+    },
+    {
+      name: "update_task",
+      title: "Update a task",
+      description: "Edit a task's title, description, status, priority, or tags. Omitted fields stay unchanged.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: PROJECT_SCHEMA,
+          taskId: { type: "string", description: "Task id, e.g. t_1a2b3c4d5e." },
+          title: { type: "string" },
+          description: { type: "string" },
+          status: { type: "string", enum: [...TASK_STATUSES] },
+          priority: { type: "string", enum: [...PRIORITIES] },
+          tags: { type: "array", items: { type: "string" } }
+        },
+        required: ["taskId"],
+        additionalProperties: false
+      },
+      annotations: { destructiveHint: false, openWorldHint: false },
+      handler: async (args) => service.updateTask(readProjectReference(args.project), textArg(args, "taskId"), readTaskPatch(args))
+    },
+    {
+      name: "move_task",
+      title: "Move a task",
+      description: "Move a task to another column, optionally at a specific zero-based position.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: PROJECT_SCHEMA,
+          taskId: { type: "string" },
+          status: { type: "string", enum: [...TASK_STATUSES] },
+          position: { type: "integer", minimum: 0 }
+        },
+        required: ["taskId", "status"],
+        additionalProperties: false
+      },
+      annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      handler: async (args) => {
+        const status = args.status;
+        if (typeof status !== "string" || !TASK_STATUSES.includes(status)) {
+          throw new BoardError("invalid", `Unknown status: ${String(status)}`);
+        }
+        return service.moveTask(readProjectReference(args.project), textArg(args, "taskId"), status, optionalPosition(args.position));
+      }
+    },
+    {
+      name: "delete_task",
+      title: "Delete a task",
+      description: "Permanently remove a task and its comments from the board.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: PROJECT_SCHEMA,
+          taskId: { type: "string" }
+        },
+        required: ["taskId"],
+        additionalProperties: false
+      },
+      annotations: { destructiveHint: true, openWorldHint: false },
+      handler: async (args) => {
+        const task = await service.deleteTask(readProjectReference(args.project), textArg(args, "taskId"));
+        return { deleted: true, task };
+      }
+    },
+    {
+      name: "add_comment",
+      title: "Add a comment",
+      description: "Append a comment to a task.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: PROJECT_SCHEMA,
+          taskId: { type: "string" },
+          body: { type: "string", description: "Comment text (Markdown)." }
+        },
+        required: ["taskId", "body"],
+        additionalProperties: false
+      },
+      annotations: { destructiveHint: false, openWorldHint: false },
+      handler: async (args) => service.addComment(readProjectReference(args.project), textArg(args, "taskId"), textArg(args, "body"))
+    },
+    {
+      name: "delete_comment",
+      title: "Delete a comment",
+      description: "Remove one comment from a task.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: PROJECT_SCHEMA,
+          taskId: { type: "string" },
+          commentId: { type: "string" }
+        },
+        required: ["taskId", "commentId"],
+        additionalProperties: false
+      },
+      annotations: { destructiveHint: true, openWorldHint: false },
+      handler: async (args) => {
+        const comment = await service.deleteComment(readProjectReference(args.project), textArg(args, "taskId"), textArg(args, "commentId"));
+        return { deleted: true, comment };
+      }
+    }
+  ];
+}
+
+// src/mcp/protocol.ts
+var SERVER_NAME = "magpie-task-board";
+var SERVER_VERSION = package_default.version;
+var LATEST_PROTOCOL_VERSION = "2025-06-18";
+var SUPPORTED_PROTOCOL_VERSIONS = [
+  LATEST_PROTOCOL_VERSION,
+  "2025-03-26",
+  "2024-11-05"
+];
+
+class RpcErrorException extends Error {
+  code;
+  data;
+  constructor(code, message, data) {
+    super(message);
+    this.code = code;
+    this.data = data;
+  }
+}
+function errorResponse(id, error) {
+  return { jsonrpc: "2.0", id, error };
+}
+function toolResult(result) {
+  const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
+  return {
+    content: [{ type: "text", text }]
+  };
+}
+
+class McpProtocol {
+  #tools;
+  constructor(tools) {
+    this.#tools = new Map(tools.map((tool) => [tool.name, tool]));
+  }
+  async handle(message) {
+    if (!isRecord(message) || message.jsonrpc !== "2.0") {
+      return errorResponse(null, {
+        code: -32600,
+        message: "Invalid JSON-RPC request."
+      });
+    }
+    const id = typeof message.id === "string" || typeof message.id === "number" ? message.id : null;
+    const isNotification = !("id" in message);
+    const method = message.method;
+    if (typeof method !== "string") {
+      return isNotification ? null : errorResponse(id, { code: -32600, message: "Missing method." });
+    }
+    if (method.startsWith("notifications/") || isNotification)
+      return null;
+    try {
+      const result = await this.#dispatch(method, isRecord(message.params) ? message.params : {});
+      return { jsonrpc: "2.0", id, result };
+    } catch (error) {
+      if (error instanceof RpcErrorException) {
+        return errorResponse(id, {
+          code: error.code,
+          message: error.message,
+          data: error.data
+        });
+      }
+      return errorResponse(id, {
+        code: -32603,
+        message: error instanceof Error ? error.message : "Internal error."
+      });
+    }
+  }
+  async#dispatch(method, params) {
+    switch (method) {
+      case "initialize": {
+        const requested = typeof params.protocolVersion === "string" ? params.protocolVersion : "";
+        return {
+          protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : LATEST_PROTOCOL_VERSION,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: {
+            name: SERVER_NAME,
+            title: "Magpie Task Board",
+            version: SERVER_VERSION
+          },
+          instructions: "Task boards live in TaskBoard.md files. Call list_projects, then create_task, update_task, move_task, add_comment or delete_task. Pass `project` to work on a project other than the server default."
+        };
+      }
+      case "ping":
+        return {};
+      case "tools/list":
+        return {
+          tools: [...this.#tools.values()].map(({ handler: _handler, ...definition }) => definition)
+        };
+      case "tools/call":
+        return this.#callTool(params);
+      default:
+        throw new RpcErrorException(-32601, `Method not found: ${method}`);
+    }
+  }
+  async#callTool(params) {
+    const name = params.name;
+    if (typeof name !== "string") {
+      throw new RpcErrorException(-32602, "tools/call requires a tool name.");
+    }
+    const tool = this.#tools.get(name);
+    if (!tool) {
+      throw new RpcErrorException(-32602, `Unknown tool: ${name}`);
+    }
+    const args = isRecord(params.arguments) ? params.arguments : {};
+    try {
+      return toolResult(await tool.handler(args));
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: error instanceof Error ? error.message : "Tool call failed."
+          }
+        ],
+        isError: true
+      };
+    }
+  }
+}
+
+// src/mcp/server.ts
+function createMcpHandler(options) {
+  const service = new TaskBoardService({
+    root: options.root,
+    defaultProject: options.defaultProject
+  });
+  const protocol = new McpProtocol(createTools(service));
+  return (message) => protocol.handle(message);
+}
+
+// src/mcp/http.ts
+var MAX_BODY = 2 * 1024 * 1024;
+function rpcError(id, code, message) {
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }), {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store"
+    }
+  });
+}
+function createMcpHttpHandler(options) {
+  let cache = null;
+  const handlerFor = (root) => {
+    if (!cache || cache.root !== root) {
+      cache = {
+        root,
+        handle: createMcpHandler({
+          root,
+          defaultProject: options.defaultProject
+        })
+      };
+    }
+    return cache.handle;
+  };
+  return async (request) => {
+    if (request.method !== "POST") {
+      return new Response("Method not allowed", {
+        status: 405,
+        headers: { allow: "POST" }
+      });
+    }
+    const body = await request.text();
+    if (body.length > MAX_BODY) {
+      return rpcError(null, -32600, "Request body is too large.");
+    }
+    let message;
+    try {
+      message = JSON.parse(body);
+    } catch {
+      return rpcError(null, -32700, "Parse error.");
+    }
+    const batch = Array.isArray(message);
+    const messages = Array.isArray(message) ? message : [message];
+    const callsTools = messages.some((item) => isRecord(item) && item.method === "tools/call");
+    const root = options.root();
+    if (callsTools && !root) {
+      return rpcError(null, -32000, "请先选择工作区。");
+    }
+    const handle = handlerFor(root ?? process.cwd());
+    const responses = [];
+    for (const item of messages) {
+      const response = await handle(item);
+      if (response)
+        responses.push(response);
+    }
+    if (responses.length === 0) {
+      return new Response(null, {
+        status: 202,
+        headers: { "cache-control": "no-store" }
+      });
+    }
+    return new Response(JSON.stringify(batch ? responses : responses[0]), {
+      status: 200,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store"
+      }
+    });
+  };
 }
 
 // src/server/app.ts
@@ -1094,6 +1494,11 @@ async function startBoardServer(options) {
     }
   };
   let actualPort = 0;
+  const mcpHttp = createMcpHttpHandler({
+    root: () => boards.root(),
+    defaultProject: options.defaultProject
+  });
+  const loopbackHost = (host) => host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}` || host === `[::1]:${actualPort}`;
   const guard = (request, url) => {
     if (!options.token)
       return null;
@@ -1115,6 +1520,12 @@ async function startBoardServer(options) {
   const handler = async (request) => {
     const url = new URL(request.url);
     const origin = request.headers.get("origin");
+    if (url.pathname === "/mcp") {
+      if (!loopbackHost(request.headers.get("host")) || origin) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      return await mcpHttp(request);
+    }
     const denial = guard(request, url);
     if (denial)
       return withCors(denial, origin);
@@ -1125,7 +1536,7 @@ async function startBoardServer(options) {
       }
       return withCors(response, origin);
     } catch (error) {
-      return withCors(errorResponse(error), origin);
+      return withCors(errorResponse2(error), origin);
     }
   };
   const hostname = options.hostname ?? "127.0.0.1";
@@ -1423,7 +1834,7 @@ function json(data, status = 200) {
     }
   });
 }
-function errorResponse(error) {
+function errorResponse2(error) {
   if (error instanceof BoardError) {
     const status = error.code === "not_found" ? 404 : error.code === "already_exists" ? 409 : error.code === "locked" ? 423 : error.code === "io" ? 500 : 400;
     return json({ error: error.message, code: error.code }, status);
