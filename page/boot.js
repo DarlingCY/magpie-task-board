@@ -62,14 +62,14 @@
     /^127\./.test(host);
   if (!service && !loopback) {
     document.getElementById("status").textContent =
-      `The board service listens on 127.0.0.1:${port} on the computer running Magpie; this browser is on another machine.`;
+      `看板服务只在运行 Magpie 的那台电脑上监听 127.0.0.1:${port}，当前浏览器在另一台机器上。`;
     return;
   }
 
   setTimeout(() => {
     const status = document.getElementById("status");
     if (status) {
-      status.textContent = `The local board service is not running on 127.0.0.1:${port}.`;
+      status.textContent = `本地看板服务没有运行（127.0.0.1:${port}）。`;
     }
   }, 5000);
   location.replace(target);

@@ -1,9 +1,10 @@
 const STORAGE_KEY = "magpie-task-board.project";
 const STATUS_LABELS = {
-  todo: "To Do",
-  "in-progress": "In Progress",
-  done: "Done",
+  todo: "待办",
+  "in-progress": "进行中",
+  done: "已完成",
 };
+const PRIORITY_LABELS = { none: "无", low: "低", medium: "中", high: "高" };
 
 const state = {
   root: "",
@@ -71,9 +72,6 @@ function showToast(message, isError = false) {
   }, 3200);
 }
 
-function setStatus(text) {
-  $("#status-line").textContent = text;
-}
 
 function basename(path) {
   const parts = String(path).split(/[\\/]+/).filter(Boolean);
@@ -91,13 +89,13 @@ function formatDate(iso, withTime = false) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return withTime
-    ? date.toLocaleString(undefined, {
+    ? date.toLocaleString("zh-CN", {
         month: "short",
         day: "numeric",
         hour: "2-digit",
         minute: "2-digit",
       })
-    : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    : date.toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
 }
 
 function relativeBoardPath(project) {
@@ -114,10 +112,7 @@ async function refreshProjects() {
 }
 
 function renderWorkspaceName() {
-  const name = basename(state.root) || "No workspace";
-  const label = $("#workspace-name");
-  label.textContent = name;
-  label.title = state.root || "";
+  const name = basename(state.root) || "未选择工作区";
   $("#crumb-workspace").textContent = name;
 }
 
@@ -127,14 +122,14 @@ function renderProjectOptions() {
   if (!state.root) {
     const empty = document.createElement("p");
     empty.className = "project-empty";
-    empty.textContent = "Choose a workspace folder";
+    empty.textContent = "请选择工作区文件夹";
     list.append(empty);
     return;
   }
   if (state.projects.length === 0) {
     const empty = document.createElement("p");
     empty.className = "project-empty";
-    empty.textContent = "No boards yet";
+    empty.textContent = "暂无项目";
     list.append(empty);
     return;
   }
@@ -184,7 +179,6 @@ async function selectProject(id, { persist = true } = {}) {
 }
 
 async function loadBoard() {
-  setStatus("Loading…");
   const view = await api(`/api/board${projectQuery(state.selected)}`);
   state.board = view;
   state.selected = view.project.id;
@@ -209,28 +203,15 @@ function renderHeader() {
   const path = relativeBoardPath(board.project);
   $("#board-path").textContent = path;
   $("#board-path").title = board.boardPath;
-  $("#board-file").textContent = path;
-  $("#crumb-project").textContent = board.exists ? board.project.name : "New board";
+  $("#crumb-project").textContent = board.exists ? board.project.name : "新看板";
   $("#new-task").disabled = !board.exists;
   $("#empty-board").hidden = board.exists;
   $("#board").hidden = !board.exists;
 
   const counts = board.project.counts;
   $("#board-count").textContent = counts.total
-    ? `${counts.total} task${counts.total === 1 ? "" : "s"}`
-    : "No tasks";
-
-  if (!board.exists) {
-    setStatus("No board yet");
-    return;
-  }
-
-  const updated = board.project.updatedAt
-    ? ` · updated ${formatDate(board.project.updatedAt)}`
-    : "";
-  setStatus(
-    `${counts.todo} to do · ${counts["in-progress"]} in progress · ${counts.done} done${updated}`,
-  );
+    ? `${counts.total} 个任务`
+    : "暂无任务";
 }
 
 function renderBoard() {
@@ -258,7 +239,7 @@ function renderTaskIndex() {
   if (rows.length === 0) {
     const empty = document.createElement("p");
     empty.className = "task-empty";
-    empty.textContent = state.board?.exists ? "No tasks yet" : "No board yet";
+    empty.textContent = state.board?.exists ? "暂无任务" : "暂无看板";
     list.append(empty);
     return;
   }
@@ -284,7 +265,7 @@ function renderTaskIndex() {
       const priority = document.createElement("span");
       priority.className = "task-prio";
       priority.dataset.priority = task.priority;
-      priority.title = `Priority: ${task.priority}`;
+      priority.title = `优先级：${PRIORITY_LABELS[task.priority] ?? task.priority}`;
       row.append(priority);
     }
 
@@ -316,8 +297,8 @@ function renderColumn(column) {
   add.type = "button";
   add.className = "icon-btn column-add";
   add.dataset.addStatus = column.status;
-  add.title = `Add to ${title.textContent}`;
-  add.setAttribute("aria-label", `Add a task to ${title.textContent}`);
+  add.title = `添加任务到${title.textContent}`;
+  add.setAttribute("aria-label", `添加任务到${title.textContent}`);
   add.textContent = "+";
   header.append(dot, title, count, add);
 
@@ -326,7 +307,7 @@ function renderColumn(column) {
   if (column.tasks.length === 0) {
     const empty = document.createElement("p");
     empty.className = "column-empty";
-    empty.textContent = "Drop tasks here";
+    empty.textContent = "拖拽任务到这里";
     cards.append(empty);
   } else {
     for (const task of column.tasks) cards.append(renderCard(task));
@@ -356,7 +337,7 @@ function renderColumn(column) {
         body: { status: column.status, position },
       });
       await refreshAfterMutation();
-      showToast(`Moved to ${STATUS_LABELS[column.status] ?? column.status}`);
+      showToast(`已移动到${STATUS_LABELS[column.status] ?? column.status}`);
     } catch (error) {
       showToast(error.message, true);
     }
@@ -383,19 +364,19 @@ function renderCard(task) {
   taskId.textContent = task.id;
   taskId.title = task.id;
   card.dataset.priority = task.priority;
-  card.setAttribute("aria-label", `${task.title} — open task`);
+  card.setAttribute("aria-label", `${task.title} — 打开任务`);
 
   const priority = card.querySelector(".priority-chip");
   if (task.priority !== "none") {
     priority.hidden = false;
     priority.dataset.priority = task.priority;
-    priority.textContent = task.priority;
+    priority.textContent = PRIORITY_LABELS[task.priority] ?? task.priority;
   }
 
   const comments = card.querySelector(".comment-count");
   if (task.comments.length > 0) {
     comments.hidden = false;
-    comments.textContent = `${task.comments.length} comment${task.comments.length === 1 ? "" : "s"}`;
+    comments.textContent = `${task.comments.length} 条评论`;
   }
 
   card.querySelector(".card-title").textContent = task.title;
@@ -460,7 +441,7 @@ function findTask(taskId) {
 
 function openTaskDialog(task, defaultStatus = "todo") {
   state.editingTaskId = task?.id ?? null;
-  $("#task-dialog-title").textContent = task ? "Edit task" : "New task";
+  $("#task-dialog-title").textContent = task ? "编辑任务" : "新建任务";
   $("#task-title").value = task?.title ?? "";
   $("#task-status").value = task?.status ?? defaultStatus;
   $("#task-priority").value = task?.priority ?? "none";
@@ -487,7 +468,7 @@ function renderComments(task) {
   if (task.comments.length === 0) {
     const empty = document.createElement("li");
     empty.className = "comment-empty";
-    empty.textContent = "No comments yet.";
+    empty.textContent = "暂无评论。";
     list.append(empty);
     return;
   }
@@ -511,7 +492,7 @@ function renderComments(task) {
     remove.type = "button";
     remove.className = "comment-delete";
     remove.dataset.commentId = comment.id;
-    remove.setAttribute("aria-label", "Delete comment");
+    remove.setAttribute("aria-label", "删除评论");
     remove.textContent = "×";
 
     item.append(content, remove);
@@ -572,7 +553,7 @@ async function saveTask(event) {
       });
     }
     $("#task-dialog").close();
-    showToast(editingId ? "Task saved" : "Task created");
+    showToast(editingId ? "任务已保存" : "任务已创建");
     await refreshAfterMutation();
   } catch (error) {
     const box = $("#task-error");
@@ -585,14 +566,14 @@ async function saveTask(event) {
 
 async function deleteCurrentTask() {
   if (!state.editingTaskId) return;
-  if (!confirm("Delete this task and its comments?")) return;
+  if (!confirm("删除这个任务及其评论？")) return;
   try {
     await api(
       `/api/tasks/${encodeURIComponent(state.editingTaskId)}${projectQuery(state.selected)}`,
       { method: "DELETE" },
     );
     $("#task-dialog").close();
-    showToast("Task deleted");
+    showToast("任务已删除");
     await refreshAfterMutation();
   } catch (error) {
     showToast(error.message, true);
@@ -618,7 +599,7 @@ async function addComment() {
     await refreshBoardInPlace();
     const task = findTask(state.editingTaskId);
     if (task) renderComments(task);
-    showToast("Comment added");
+    showToast("评论已添加");
   } catch (error) {
     showToast(error.message, true);
   } finally {
@@ -628,7 +609,7 @@ async function addComment() {
 
 async function deleteComment(commentId) {
   if (!state.editingTaskId) return;
-  if (!confirm("Delete this comment?")) return;
+  if (!confirm("删除这条评论？")) return;
   try {
     await api(
       `/api/tasks/${encodeURIComponent(state.editingTaskId)}/comments/${encodeURIComponent(commentId)}${projectQuery(state.selected)}`,
@@ -638,7 +619,7 @@ async function deleteComment(commentId) {
     const task = findTask(state.editingTaskId);
     if (task) renderComments(task);
     else $("#task-dialog").close();
-    showToast("Comment deleted");
+    showToast("评论已删除");
   } catch (error) {
     showToast(error.message, true);
   }
@@ -650,11 +631,11 @@ async function createWorkspaceBoard() {
   try {
     const project = await api("/api/projects", {
       method: "POST",
-      body: { name: basename(state.root) || "Workspace", directory: "." },
+      body: { name: basename(state.root) || "任务看板", directory: "." },
     });
     await refreshProjects();
     await selectProject(project.id);
-    showToast("Board created");
+    showToast("看板已创建");
   } catch (error) {
     showToast(error.message, true);
   } finally {
@@ -690,7 +671,7 @@ async function saveWorkspace(event) {
     const selected =
       preferred && known.has(preferred) ? preferred : state.projects[0]?.id ?? ".";
     await selectProject(selected, { persist: false });
-    showToast(`Workspace: ${data.root}`);
+    showToast(`工作区：${data.root}`);
   } catch (error) {
     const box = $("#workspace-error");
     box.textContent = error.message;
@@ -724,7 +705,7 @@ async function createProject(event) {
     $("#project-dialog").close();
     await refreshProjects();
     await selectProject(project.id);
-    showToast(`Created ${project.name}`);
+    showToast(`已创建 ${project.name}`);
   } catch (error) {
     const box = $("#project-error");
     box.textContent = error.message;
@@ -745,12 +726,12 @@ function bindEvents() {
   });
   $("#new-task").addEventListener("click", () => {
     if (state.board?.exists) openTaskDialog(null);
-    else showToast("Create a board first", true);
+    else showToast("请先创建看板", true);
   });
   $("#new-project").addEventListener("click", openProjectDialog);
   $("#refresh").addEventListener("click", () => {
     refreshBoard()
-      .then(() => showToast("Board refreshed"))
+      .then(() => showToast("已刷新"))
       .catch((error) => showToast(error.message, true));
   });
   $("#create-root-board").addEventListener("click", createWorkspaceBoard);
@@ -798,8 +779,7 @@ async function init() {
     state.root = workspace.root ?? "";
     renderWorkspaceName();
     if (!workspace.configured) {
-      $("#board-path").textContent = "No workspace";
-      setStatus("Choose a workspace folder");
+      $("#board-path").textContent = "未选择工作区";
       renderProjectOptions();
       renderTaskIndex();
       openWorkspaceDialog();
@@ -813,7 +793,7 @@ async function init() {
     }
     await selectProject(selected, { persist: false });
   } catch (error) {
-    setStatus("Failed to load");
+    showToast("加载失败", true);
     showToast(error.message, true);
   }
 }

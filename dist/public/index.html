@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>Task Board</title>
+    <title>任务看板</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
     <meta name="taskboard-token" content="__TASKBOARD_TOKEN__" />
@@ -16,33 +16,32 @@
         <div class="rail-head">
           <span class="brand-mark" aria-hidden="true">▤</span>
           <div class="rail-title">
-            <strong>Task Board</strong>
-            <span id="workspace-name" class="rail-sub" title="">Workspace</span>
+            <strong>任务看板</strong>
           </div>
         </div>
 
         <div class="rail-section rail-projects">
           <div class="rail-label">
-            <span>Projects</span>
+            <span>项目</span>
             <button
               id="new-project"
               class="icon-btn rail-add"
               type="button"
-              title="New project"
-              aria-label="New project"
+              title="新建项目"
+              aria-label="新建项目"
             >
               +
             </button>
           </div>
-          <nav id="project-list" class="project-list" aria-label="Projects"></nav>
+          <nav id="project-list" class="project-list" aria-label="项目"></nav>
         </div>
 
         <div class="rail-section rail-tasks">
           <div class="rail-label">
-            <span>Tasks</span>
+            <span>任务</span>
             <span id="task-index-count" class="rail-count">0</span>
           </div>
-          <div id="task-index" class="task-index" aria-label="Tasks"></div>
+          <div id="task-index" class="task-index" aria-label="任务"></div>
         </div>
 
         <div class="rail-foot">
@@ -50,7 +49,7 @@
             id="settings"
             class="rail-settings"
             type="button"
-            title="Workspace settings"
+            title="工作区设置"
           >
             <svg
               viewBox="0 0 24 24"
@@ -66,7 +65,7 @@
                 d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"
               />
             </svg>
-            <span>Settings</span>
+            <span>设置</span>
           </button>
           <span id="app-version" class="rail-version">__TASKBOARD_VERSION__</span>
         </div>
@@ -75,20 +74,20 @@
       <main class="main">
         <header class="topline">
           <div class="crumbs">
-            <span id="crumb-workspace" class="crumb-muted">Workspace</span>
+            <span id="crumb-workspace" class="crumb-muted">工作区</span>
             <span class="crumb-sep" aria-hidden="true">/</span>
-            <strong id="crumb-project">Board</strong>
+            <strong id="crumb-project">看板</strong>
           </div>
           <div class="topline-actions">
-            <button id="refresh" class="btn ghost" type="button">Refresh</button>
+            <button id="refresh" class="btn ghost" type="button">刷新</button>
             <button id="new-task" class="btn primary" type="button">
-              + New task
+              + 新建任务
             </button>
           </div>
         </header>
 
         <div class="viewbar">
-          <span class="viewtab">Board</span>
+          <span class="viewtab">看板</span>
           <span id="board-count" class="viewcount"></span>
           <span class="grow"></span>
           <span id="board-path" class="board-path">TaskBoard.md</span>
@@ -97,23 +96,14 @@
         <section class="page">
           <section id="empty-board" class="empty-board" hidden>
             <div class="empty-mark" aria-hidden="true">▤</div>
-            <h2>No TaskBoard.md here yet</h2>
-            <p>Create a board to keep this project's tasks next to its code.</p>
+            <h2>这里还没有 TaskBoard.md</h2>
+            <p>创建看板，把项目的任务和代码放在一起。</p>
             <button id="create-root-board" class="btn primary" type="button">
-              Create board
+              创建看板
             </button>
           </section>
-          <section id="board" class="board" aria-label="Task board"></section>
+          <section id="board" class="board" aria-label="任务看板"></section>
         </section>
-
-        <footer class="footer">
-          <span id="status-line" class="status-line">Ready</span>
-          <span class="footer-hint">
-            Source of truth: <code id="board-file">TaskBoard.md</code>
-            <span class="dot">·</span>
-            MCP: <code>taskboard mcp</code>
-          </span>
-        </footer>
       </main>
     </div>
 
@@ -139,21 +129,21 @@
       <form id="task-form">
         <header class="dialog-header">
           <div>
-            <p class="eyebrow">Task</p>
-            <h2 id="task-dialog-title">New task</h2>
+            <p class="eyebrow">任务</p>
+            <h2 id="task-dialog-title">新建任务</h2>
           </div>
           <button
             class="icon-btn"
             type="button"
             data-close-dialog="task-dialog"
-            aria-label="Close"
+            aria-label="关闭"
           >
             ×
           </button>
         </header>
         <div class="dialog-body">
           <label class="field">
-            <span class="field-label">Title</span>
+            <span class="field-label">标题</span>
             <input
               id="task-title"
               name="title"
@@ -161,52 +151,52 @@
               maxlength="300"
               required
               autocomplete="off"
-              placeholder="What needs to happen?"
+              placeholder="需要做什么？"
             />
           </label>
           <div class="field-row">
             <label class="field">
-              <span class="field-label">Status</span>
+              <span class="field-label">状态</span>
               <select id="task-status">
-                <option value="todo">To Do</option>
-                <option value="in-progress">In Progress</option>
-                <option value="done">Done</option>
+                <option value="todo">待办</option>
+                <option value="in-progress">进行中</option>
+                <option value="done">已完成</option>
               </select>
             </label>
             <label class="field">
-              <span class="field-label">Priority</span>
+              <span class="field-label">优先级</span>
               <select id="task-priority">
-                <option value="none">None</option>
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
+                <option value="none">无</option>
+                <option value="low">低</option>
+                <option value="medium">中</option>
+                <option value="high">高</option>
               </select>
             </label>
           </div>
           <label class="field">
             <span class="field-label">
-              Tags <span class="hint">comma separated</span>
+              标签 <span class="hint">用逗号分隔</span>
             </span>
             <input
               id="task-tags"
               type="text"
               autocomplete="off"
-              placeholder="ui, polish"
+              placeholder="界面, 细节"
             />
           </label>
           <label class="field">
-            <span class="field-label">Description</span>
+            <span class="field-label">描述</span>
             <textarea
               id="task-description"
               rows="5"
-              placeholder="Markdown notes, acceptance criteria…"
+              placeholder="Markdown 备注、验收标准…"
             ></textarea>
           </label>
           <p id="task-error" class="form-error" hidden></p>
 
           <section id="comments-section" class="comments" hidden>
             <div class="comments-heading">
-              <h3>Comments</h3>
+              <h3>评论</h3>
               <span id="comment-total" class="count"></span>
             </div>
             <ul id="comment-list" class="comment-list"></ul>
@@ -214,23 +204,23 @@
               <textarea
                 id="comment-body"
                 rows="2"
-                placeholder="Add a comment…"
+                placeholder="添加评论…"
               ></textarea>
               <button id="add-comment" class="btn ghost" type="button">
-                Add comment
+                添加评论
               </button>
             </div>
           </section>
         </div>
         <footer class="dialog-footer">
           <button id="delete-task" class="btn danger" type="button" hidden>
-            Delete task
+            删除任务
           </button>
           <span class="spacer"></span>
           <button class="btn ghost" type="button" data-close-dialog="task-dialog">
-            Cancel
+            取消
           </button>
-          <button class="btn primary" type="submit">Save task</button>
+          <button class="btn primary" type="submit">保存任务</button>
         </footer>
       </form>
     </dialog>
@@ -239,33 +229,33 @@
       <form id="project-form">
         <header class="dialog-header">
           <div>
-            <p class="eyebrow">Workspace</p>
-            <h2>New project</h2>
+            <p class="eyebrow">工作区</p>
+            <h2>新建项目</h2>
           </div>
           <button
             class="icon-btn"
             type="button"
             data-close-dialog="project-dialog"
-            aria-label="Close"
+            aria-label="关闭"
           >
             ×
           </button>
         </header>
         <div class="dialog-body">
           <label class="field">
-            <span class="field-label">Name</span>
+            <span class="field-label">名称</span>
             <input
               id="project-name"
               type="text"
               required
               maxlength="120"
               autocomplete="off"
-              placeholder="Website redesign"
+              placeholder="官网改版"
             />
           </label>
           <label class="field">
             <span class="field-label">
-              Folder <span class="hint">optional</span>
+              文件夹 <span class="hint">可选</span>
             </span>
             <input
               id="project-directory"
@@ -279,9 +269,9 @@
         <footer class="dialog-footer">
           <span class="spacer"></span>
           <button class="btn ghost" type="button" data-close-dialog="project-dialog">
-            Cancel
+            取消
           </button>
-          <button class="btn primary" type="submit">Create project</button>
+          <button class="btn primary" type="submit">创建项目</button>
         </footer>
       </form>
     </dialog>
@@ -290,21 +280,21 @@
       <form id="workspace-form">
         <header class="dialog-header">
           <div>
-            <p class="eyebrow">Workspace</p>
-            <h2>Choose a folder</h2>
+            <p class="eyebrow">工作区</p>
+            <h2>选择文件夹</h2>
           </div>
           <button
             class="icon-btn"
             type="button"
             data-close-dialog="workspace-dialog"
-            aria-label="Close"
+            aria-label="关闭"
           >
             ×
           </button>
         </header>
         <div class="dialog-body">
           <label class="field">
-            <span class="field-label">Folder</span>
+            <span class="field-label">文件夹</span>
             <input
               id="workspace-path"
               type="text"
@@ -315,17 +305,16 @@
             />
           </label>
           <p class="hint">
-            Task boards are discovered in this folder and up to two levels
-            below it.
+            会在这个文件夹及其下两层目录中查找 TaskBoard.md。
           </p>
           <p id="workspace-error" class="form-error" hidden></p>
         </div>
         <footer class="dialog-footer">
           <span class="spacer"></span>
           <button class="btn ghost" type="button" data-close-dialog="workspace-dialog">
-            Cancel
+            取消
           </button>
-          <button class="btn primary" type="submit">Use folder</button>
+          <button class="btn primary" type="submit">使用此文件夹</button>
         </footer>
       </form>
     </dialog>
