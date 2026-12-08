@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Task Board</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">▤</span>
+        <div class="brand-text">
+          <h1>Task Board</h1>
+          <p id="board-path" class="board-path">Loading…</p>
+        </div>
+      </div>
+      <div class="toolbar">
+        <label class="field inline">
+          <span class="field-label">Project</span>
+          <select id="project-select" aria-label="Project"></select>
+        </label>
+        <button id="refresh" class="btn ghost" type="button">Refresh</button>
+        <button id="new-project" class="btn ghost" type="button">New project</button>
+        <button id="new-task" class="btn primary" type="button">+ New task</button>
+      </div>
+    </header>
+
+    <main class="page">
+      <section id="empty-board" class="empty-board" hidden>
+        <div class="empty-mark" aria-hidden="true">▤</div>
+        <h2>No TaskBoard.md here yet</h2>
+        <p>Create a board to keep this project's tasks next to its code.</p>
+        <button id="create-root-board" class="btn primary" type="button">
+          Create board
+        </button>
+      </section>
+      <section id="board" class="board" aria-label="Task board"></section>
+    </main>
+
+    <footer class="footer">
+      <span id="status-line" class="status-line">Ready</span>
+      <span class="footer-hint">
+        Source of truth: <code id="board-file">TaskBoard.md</code>
+        <span class="dot">·</span>
+        MCP: <code>taskboard mcp</code>
+      </span>
+    </footer>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <template id="card-template">
+      <article class="card" draggable="true" tabindex="0" role="button">
+        <div class="card-top">
+          <span class="priority-chip" hidden></span>
+          <span class="comment-count" hidden></span>
+        </div>
+        <h3 class="card-title"></h3>
+        <p class="card-description" hidden></p>
+        <div class="card-meta">
+          <div class="tags"></div>
+          <time class="card-updated"></time>
+        </div>
+      </article>
+    </template>
+
+    <dialog id="task-dialog" class="dialog">
+      <form id="task-form">
+        <header class="dialog-header">
+          <div>
+            <p class="eyebrow">Task</p>
+            <h2 id="task-dialog-title">New task</h2>
+          </div>
+          <button
+            class="icon-btn"
+            type="button"
+            data-close-dialog="task-dialog"
+            aria-label="Close"
+          >
+            ×
+          </button>
+        </header>
+        <div class="dialog-body">
+          <label class="field">
+            <span class="field-label">Title</span>
+            <input
+              id="task-title"
+              name="title"
+              type="text"
+              maxlength="300"
+              required
+              autocomplete="off"
+              placeholder="What needs to happen?"
+            />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span class="field-label">Status</span>
+              <select id="task-status">
+                <option value="todo">To Do</option>
+                <option value="in-progress">In Progress</option>
+                <option value="done">Done</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Priority</span>
+              <select id="task-priority">
+                <option value="none">None</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">
+              Tags <span class="hint">comma separated</span>
+            </span>
+            <input
+              id="task-tags"
+              type="text"
+              autocomplete="off"
+              placeholder="ui, polish"
+            />
+          </label>
+          <label class="field">
+            <span class="field-label">Description</span>
+            <textarea
+              id="task-description"
+              rows="5"
+              placeholder="Markdown notes, acceptance criteria…"
+            ></textarea>
+          </label>
+          <p id="task-error" class="form-error" hidden></p>
+
+          <section id="comments-section" class="comments" hidden>
+            <div class="comments-heading">
+              <h3>Comments</h3>
+              <span id="comment-total" class="count"></span>
+            </div>
+            <ul id="comment-list" class="comment-list"></ul>
+            <div class="comment-compose">
+              <textarea
+                id="comment-body"
+                rows="2"
+                placeholder="Add a comment…"
+              ></textarea>
+              <button id="add-comment" class="btn ghost" type="button">
+                Add comment
+              </button>
+            </div>
+          </section>
+        </div>
+        <footer class="dialog-footer">
+          <button id="delete-task" class="btn danger" type="button" hidden>
+            Delete task
+          </button>
+          <span class="spacer"></span>
+          <button class="btn ghost" type="button" data-close-dialog="task-dialog">
+            Cancel
+          </button>
+          <button class="btn primary" type="submit">Save task</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="project-dialog" class="dialog dialog-small">
+      <form id="project-form">
+        <header class="dialog-header">
+          <div>
+            <p class="eyebrow">Workspace</p>
+            <h2>New project</h2>
+          </div>
+          <button
+            class="icon-btn"
+            type="button"
+            data-close-dialog="project-dialog"
+            aria-label="Close"
+          >
+            ×
+          </button>
+        </header>
+        <div class="dialog-body">
+          <label class="field">
+            <span class="field-label">Name</span>
+            <input
+              id="project-name"
+              type="text"
+              required
+              maxlength="120"
+              autocomplete="off"
+              placeholder="Website redesign"
+            />
+          </label>
+          <label class="field">
+            <span class="field-label">
+              Folder <span class="hint">optional</span>
+            </span>
+            <input
+              id="project-directory"
+              type="text"
+              autocomplete="off"
+              placeholder="website-redesign"
+            />
+          </label>
+          <p id="project-error" class="form-error" hidden></p>
+        </div>
+        <footer class="dialog-footer">
+          <span class="spacer"></span>
+          <button class="btn ghost" type="button" data-close-dialog="project-dialog">
+            Cancel
+          </button>
+          <button class="btn primary" type="submit">Create project</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

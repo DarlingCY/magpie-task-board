@@ -1,0 +1,5 @@
+node_modules/
+.magpie/
+*.tmp
+.taskboard.lock/
+.DS_Store

@@ -1,0 +1,20 @@
+{
+  "name": "magpie-task-board",
+  "version": "0.1.0",
+  "description": "Project-local TaskBoard.md task board with To Do / In Progress / Done columns, comments, a web UI, and an MCP server that Magpie registers on import.",
+  "author": {
+    "name": "DarlingCY",
+    "url": "https://github.com/DarlingCY"
+  },
+  "homepage": "https://github.com/DarlingCY/magpie-task-board",
+  "repository": "https://github.com/DarlingCY/magpie-task-board",
+  "license": "MIT",
+  "keywords": [
+    "task-board",
+    "kanban",
+    "markdown",
+    "mcp",
+    "magpie"
+  ],
+  "mcpServers": "./.mcp.json"
+}

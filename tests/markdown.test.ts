@@ -1,0 +1,130 @@
+import { describe, expect, test } from "bun:test";
+import {
+  createEmptyBoard,
+  parseBoard,
+  parseBoardTitle,
+  serializeBoard,
+} from "../src/core/markdown.ts";
+
+const NOW = "2026-12-08T12:00:00.000Z";
+
+const SAMPLE = `# Launch Plan
+
+Notes for the team.
+
+## To Do
+
+### Write docs
+- id: \`t_0001\`
+- priority: high
+- tags: docs, urgent
+- created: 2026-12-01T08:00:00.000Z
+- updated: 2026-12-02T09:30:00.000Z
+
+Explain the public API.
+
+#### Comments
+
+- **2026-12-01T10:00:00.000Z** — Looks good
+  Please add examples.
+- Needs a screenshot
+
+## In Progress
+
+### Build UI
+- id: \`t_0002\`
+- priority: medium
+- created: 2026-12-02T08:00:00.000Z
+- updated: 2026-12-02T08:00:00.000Z
+
+## Done
+
+### Kickoff
+- id: \`t_0003\`
+- created: 2026-12-01T07:00:00.000Z
+- updated: 2026-12-01T07:00:00.000Z
+`;
+
+describe("TaskBoard.md format", () => {
+  test("parses columns, metadata, descriptions and comments", () => {
+    const board = parseBoard(SAMPLE, { now: NOW });
+    expect(board.title).toBe("Launch Plan");
+    expect(board.intro).toBe("Notes for the team.");
+    expect(board.tasks.map((task) => task.status)).toEqual([
+      "todo",
+      "in-progress",
+      "done",
+    ]);
+
+    const docs = board.tasks[0]!;
+    expect(docs.title).toBe("Write docs");
+    expect(docs.priority).toBe("high");
+    expect(docs.tags).toEqual(["docs", "urgent"]);
+    expect(docs.description).toBe("Explain the public API.");
+    expect(docs.comments).toHaveLength(2);
+    expect(docs.comments[0]!.body).toBe("Looks good\nPlease add examples.");
+    expect(docs.comments[1]!.createdAt).toBe(NOW);
+  });
+
+  test("round-trips to identical parsed data", () => {
+    const board = parseBoard(SAMPLE, { now: NOW });
+    const rendered = serializeBoard(board);
+    expect(parseBoard(rendered, { now: NOW })).toEqual(board);
+    expect(rendered.endsWith("\n")).toBe(true);
+    expect(rendered).not.toContain("status:");
+  });
+
+  test("assigns stable ids to hand-written tasks", () => {
+    const source = `# Scratch
+
+## To Do
+
+### First
+No metadata at all.
+
+### Second
+- id: t_custom
+- estimate: 2d
+
+More text.
+`;
+    const first = parseBoard(source, { now: NOW });
+    const second = parseBoard(source, { now: NOW });
+    expect(first.tasks[0]!.id).toBe(second.tasks[0]!.id);
+    expect(first.tasks[0]!.id).toMatch(/^t_[0-9a-f]{8}$/);
+    expect(first.tasks[1]!.id).toBe("t_custom");
+    expect(first.tasks[1]!.extra).toEqual({ estimate: "2d" });
+    expect(serializeBoard(first)).toContain("- estimate: 2d");
+  });
+
+  test("deduplicates repeated ids and keeps comment text that starts with bold", () => {
+    const source = `## Todo
+
+### One
+- id: t_same
+
+#### Comments
+
+- **important** this is not a timestamp
+- **2026-12-01T10:00:00.000Z** — dated
+### Two
+- id: t_same
+`;
+    const board = parseBoard(source, { now: NOW });
+    expect(board.tasks.map((task) => task.id)).toEqual(["t_same", "t_same-2"]);
+    expect(board.tasks[0]!.comments[0]!.createdAt).toBe(NOW);
+    expect(board.tasks[0]!.comments[0]!.body).toBe("**important** this is not a timestamp");
+    expect(board.tasks[0]!.comments[1]!.createdAt).toBe("2026-12-01T10:00:00.000Z");
+  });
+
+  test("creates and renders an empty board with all three columns", () => {
+    const rendered = serializeBoard(createEmptyBoard("Empty"));
+    expect(rendered).toBe("# Empty\n\n## To Do\n\n## In Progress\n\n## Done\n");
+    expect(parseBoard(rendered).tasks).toEqual([]);
+  });
+
+  test("reads a title without parsing the board", () => {
+    expect(parseBoardTitle(SAMPLE)).toBe("Launch Plan");
+    expect(parseBoardTitle("## To Do\n")).toBeNull();
+  });
+});

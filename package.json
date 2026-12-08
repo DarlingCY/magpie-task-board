@@ -1,0 +1,51 @@
+{
+  "name": "magpie-task-board",
+  "version": "0.1.0",
+  "description": "Project-local TaskBoard.md task board: To Do / In Progress / Done columns, comments, a web UI, and a Magpie Library plugin that registers the MCP server automatically",
+  "type": "module",
+  "license": "MIT",
+  "author": "DarlingCY",
+  "homepage": "https://github.com/DarlingCY/magpie-task-board",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DarlingCY/magpie-task-board.git"
+  },
+  "keywords": [
+    "task-board",
+    "kanban",
+    "markdown",
+    "mcp",
+    "magpie",
+    "claude-plugin"
+  ],
+  "bin": {
+    "taskboard": "./dist/taskboard.mjs",
+    "taskboard-mcp": "./dist/mcp.mjs"
+  },
+  "files": [
+    "dist",
+    "src",
+    ".claude-plugin",
+    ".mcp.json",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "bun scripts/build.mjs",
+    "serve": "node dist/taskboard.mjs serve",
+    "mcp": "node dist/mcp.mjs",
+    "init": "node dist/taskboard.mjs init",
+    "install:magpie": "node scripts/install-magpie.mjs",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "prepack": "bun run build"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

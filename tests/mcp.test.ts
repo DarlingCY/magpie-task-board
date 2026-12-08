@@ -1,0 +1,258 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { createMcpHandler } from "../src/mcp/server.ts";
+import { LATEST_PROTOCOL_VERSION } from "../src/mcp/protocol.ts";
+import type { RpcResponse } from "../src/mcp/protocol.ts";
+import type { BoardView, Comment, ProjectInfo, Task } from "../src/core/types.ts";
+import { cleanup, tempDir } from "./helpers.ts";
+
+const dirs: string[] = [];
+let nextId = 1;
+
+async function makeHandler() {
+  const root = await tempDir();
+  dirs.push(root);
+  const handler = createMcpHandler({ root });
+  return { root, handler };
+}
+
+async function callTool(
+  handler: (message: unknown) => Promise<RpcResponse | null>,
+  name: string,
+  args: Record<string, unknown> = {},
+) {
+  const response = await handler({
+    jsonrpc: "2.0",
+    id: nextId++,
+    method: "tools/call",
+    params: { name, arguments: args },
+  });
+  expect(response).not.toBeNull();
+  const result = response!.result as {
+    content: Array<{ type: string; text: string }>;
+    isError?: boolean;
+  };
+  const text = result.content[0]!.text;
+  return {
+    isError: Boolean(result.isError),
+    text,
+    data: result.isError ? null : JSON.parse(text),
+  };
+}
+
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((dir) => cleanup(dir)));
+});
+
+describe("MCP protocol", () => {
+  test("initializes and lists the board tools", async () => {
+    const { handler } = await makeHandler();
+    const init = await handler({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test", version: "1.0.0" },
+      },
+    });
+    const result = init!.result as Record<string, unknown>;
+    expect(result.protocolVersion).toBe("2025-06-18");
+    expect((result.serverInfo as Record<string, unknown>).name).toBe(
+      "magpie-task-board",
+    );
+
+    const list = await handler({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    const tools = (list!.result as { tools: Array<{ name: string }> }).tools;
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "list_projects",
+      "get_board",
+      "create_project",
+      "create_task",
+      "update_task",
+      "move_task",
+      "delete_task",
+      "add_comment",
+      "delete_comment",
+    ]);
+  });
+
+  test("ignores notifications and rejects unknown tools", async () => {
+    const { handler } = await makeHandler();
+    expect(
+      await handler({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    ).toBeNull();
+
+    const unknown = await handler({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "nope", arguments: {} },
+    });
+    expect(unknown!.error?.code).toBe(-32602);
+  });
+
+  test("creates and edits a task through tool calls", async () => {
+    const { handler, root } = await makeHandler();
+    const created = await callTool(handler, "create_task", {
+      title: "Ship the board",
+      description: "First pass",
+      priority: "high",
+      tags: ["ui"],
+    });
+    expect(created.isError).toBe(false);
+    const task = created.data as Task;
+    expect(task.title).toBe("Ship the board");
+    expect(task.status).toBe("todo");
+
+    const comment = await callTool(handler, "add_comment", {
+      taskId: task.id,
+      body: "Looks ready",
+    });
+    expect((comment.data as Comment).body).toBe("Looks ready");
+
+    const moved = await callTool(handler, "move_task", {
+      taskId: task.id,
+      status: "done",
+      position: 0,
+    });
+    expect((moved.data as Task).status).toBe("done");
+
+    const updated = await callTool(handler, "update_task", {
+      taskId: task.id,
+      title: "Ship the board today",
+      priority: "medium",
+      tags: ["ui", "release"],
+    });
+    expect((updated.data as Task).title).toBe("Ship the board today");
+    expect((updated.data as Task).tags).toEqual(["ui", "release"]);
+
+    const board = await callTool(handler, "get_board");
+    const view = board.data as BoardView;
+    expect(view.exists).toBe(true);
+    expect(view.columns[2]!.tasks[0]!.comments).toHaveLength(1);
+    expect(view.project.counts.done).toBe(1);
+
+    const projects = await callTool(handler, "list_projects");
+    expect((projects.data as { projects: ProjectInfo[] }).projects[0]!.id).toBe(".");
+
+    await callTool(handler, "delete_comment", {
+      taskId: task.id,
+      commentId: (await callTool(handler, "get_board")).data.columns[2].tasks[0]
+        .comments[0].id,
+    });
+    const deleted = await callTool(handler, "delete_task", { taskId: task.id });
+    expect(deleted.isError).toBe(false);
+
+    const empty = await handler({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "get_board", arguments: {} },
+    });
+    expect(
+      (empty!.result as { structuredContent?: unknown }).structuredContent,
+    ).toBeUndefined();
+    expect(await Bun.file(join(root, "TaskBoard.md")).text()).toContain("# ");
+  });
+
+  test("returns tool errors as content, not protocol errors", async () => {
+    const { handler } = await makeHandler();
+    const invalid = await callTool(handler, "create_task", {});
+    expect(invalid.isError).toBe(true);
+    expect(invalid.text).toContain("title");
+
+    await callTool(handler, "create_task", { title: "Present" });
+    const missing = await callTool(handler, "update_task", {
+      taskId: "t_missing",
+      title: "Nope",
+    });
+    expect(missing.isError).toBe(true);
+    expect(missing.text).toContain("not found");
+  });
+
+  test("supports multiple projects by id", async () => {
+    const { handler } = await makeHandler();
+    const project = await callTool(handler, "create_project", { name: "Alpha" });
+    expect((project.data as ProjectInfo).id).toBe("alpha");
+
+    const task = await callTool(handler, "create_task", {
+      project: "alpha",
+      title: "Alpha task",
+    });
+    expect(task.isError).toBe(false);
+
+    const board = await callTool(handler, "get_board", { project: "alpha" });
+    expect((board.data as BoardView).project.id).toBe("alpha");
+    expect((board.data as BoardView).columns[0]!.tasks).toHaveLength(1);
+  });
+});
+
+describe("MCP stdio transport", () => {
+  test("serves newline-delimited JSON-RPC and closes cleanly", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    const script = join(import.meta.dir, "..", "src", "mcp", "bin.ts");
+    const child = Bun.spawn(["bun", script, "--root", root], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const requests = [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "stdio-test", version: "1.0.0" },
+        },
+      },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "create_task", arguments: { title: "Over stdio" } },
+      },
+    ];
+    child.stdin.write(`${requests.map((item) => JSON.stringify(item)).join("\n")}\n`);
+    child.stdin.end();
+
+    const output = await new Response(child.stdout).text();
+    const stderr = await new Response(child.stderr).text();
+    expect(await child.exited).toBe(0);
+    expect(stderr).toBe("");
+
+    const messages = output
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as RpcResponse);
+    expect(messages).toHaveLength(2);
+    expect((messages[0]!.result as { protocolVersion: string }).protocolVersion).toBe(
+      "2024-11-05",
+    );
+    expect(messages[1]!.id).toBe(2);
+    expect(
+      (messages[1]!.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ).toContain("Over stdio");
+    expect(await Bun.file(join(root, "TaskBoard.md")).text()).toContain(
+      "### Over stdio",
+    );
+  });
+
+  test("answers unknown protocol versions with the latest", async () => {
+    const { handler } = await makeHandler();
+    const response = await handler({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "1999-01-01" },
+    });
+    expect((response!.result as { protocolVersion: string }).protocolVersion).toBe(
+      LATEST_PROTOCOL_VERSION,
+    );
+  });
+});
