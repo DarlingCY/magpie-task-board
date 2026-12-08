@@ -57,6 +57,26 @@ magpie library mcp show taskboard
 Restart or reload the agents after the import; a running session does not pick
 up a new MCP server until it reloads.
 
+### Where it appears in Magpie
+
+This is a **Library plugin** in the Claude plugin format, not a provider
+plugin. That has two consequences:
+
+- It is not listed in 插件 → 发现 (the Plugins search). That page installs
+  provider plugins from npm, the community registry, and GitHub repositories
+  tagged `magpie-plugin`; none of those is this repository, and installing it
+  from there would not register the board's MCP server.
+- It lives in 资源库 → Claude 插件. It shows in the installed list there
+  (name `magpie-task-board`) together with its `taskboard` MCP server and
+  `taskboard` skill. The search box on that tab queries Claude Code's official
+  marketplace, which does not contain this plugin, but it also filters the
+  installed list: search `task`, `board`, or `magpie`. Searching `taskboard`
+  does not match, because the installed name is `magpie-task-board`.
+
+To add it on another computer, paste `DarlingCY/magpie-task-board` into that
+tab's "Find plugins" source field (the one that takes `owner/repo`, a git
+address, or a folder) and install, or run the CLI command above.
+
 - **Update:** `node scripts/install-magpie.mjs --update` after pulling.
 - **Remove:** `node scripts/install-magpie.mjs --remove`.
 - **Different Magpie binary:** set `MAGPIE_BIN` to the full path.
