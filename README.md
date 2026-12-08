@@ -17,6 +17,9 @@ no install-time hook, so each install is one command; both are covered below.
 - **A task board page in Magpie's sidebar** (Plugins → Task Board), with a
   workspace picker, project switcher, To Do / In Progress / Done columns, drag
   and drop, priorities, tags, descriptions, and comments.
+- **Magpie's own look.** The page follows the window's light/dark mode and
+  accent colour: the launcher passes Magpie's theme tokens, and the page keeps
+  following live theme changes.
 - **A standalone web board** at `http://127.0.0.1:8787` for use outside Magpie.
 - **An MCP server** with nine tools: list/read/create projects, list/read/
   create/update/move/delete tasks, and add/delete comments.
