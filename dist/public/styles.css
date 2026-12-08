@@ -309,14 +309,15 @@ code {
 .page {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 /* ---------- board ---------- */
 
 .board {
   display: grid;
-  grid-template-columns: repeat(3, minmax(250px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: start;
   gap: 16px;
   padding: 16px 22px 30px;
@@ -467,6 +468,7 @@ code {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .card-meta {
@@ -900,16 +902,13 @@ select {
 }
 
 @media (max-width: 720px) {
-  /* The rail stays: only the board scrolls sideways when space runs out. */
   .rail {
     flex-basis: 139px;
     width: 139px;
     padding: 12px 8px 8px;
   }
 
-
   .board {
-    grid-template-columns: repeat(3, minmax(220px, 1fr));
     padding: 12px 14px 24px;
   }
 
