@@ -15,8 +15,9 @@ no install-time hook, so each install is one command; both are covered below.
 - **`TaskBoard.md` as the only store.** One board per project, discovered under
   a workspace root (root plus two folders deep).
 - **A task board page in Magpie's sidebar** (Plugins → Task Board), with a
-  workspace picker, project switcher, To Do / In Progress / Done columns, drag
-  and drop, priorities, tags, descriptions, and comments.
+  left rail (project list plus the current board's tasks in board order), a
+  workspace picker, To Do / In Progress / Done columns, drag and drop,
+  priorities, tags, descriptions, and comments.
 - **Magpie's own look.** The page follows the window's light/dark mode and
   accent colour: the launcher passes Magpie's theme tokens, and the page keeps
   following live theme changes.

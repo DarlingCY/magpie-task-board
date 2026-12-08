@@ -216,6 +216,7 @@ function renderHeader() {
 }
 
 function renderBoard() {
+  renderTaskIndex();
   const container = $("#board");
   const board = state.board;
   if (!board || !board.exists) {
@@ -223,6 +224,58 @@ function renderBoard() {
     return;
   }
   container.replaceChildren(...board.columns.map(renderColumn));
+}
+
+function renderTaskIndex() {
+  const list = $("#task-index");
+  const count = $("#task-index-count");
+  list.replaceChildren();
+
+  const columns = state.board?.columns ?? [];
+  const rows = columns.flatMap((column) =>
+    column.tasks.map((task) => ({ task, status: column.status })),
+  );
+  count.textContent = String(rows.length);
+
+  if (rows.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "task-empty";
+    empty.textContent = state.board?.exists ? "No tasks yet" : "No board yet";
+    list.append(empty);
+    return;
+  }
+
+  for (const { task, status } of rows) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "task-row";
+    row.dataset.taskId = task.id;
+    row.title = task.title;
+
+    const dot = document.createElement("span");
+    dot.className = "task-dot";
+    dot.dataset.status = status;
+    dot.setAttribute("aria-hidden", "true");
+
+    const title = document.createElement("span");
+    title.className = "task-title";
+    title.textContent = task.title;
+    row.append(dot, title);
+
+    if (task.priority !== "none") {
+      const priority = document.createElement("span");
+      priority.className = "task-prio";
+      priority.dataset.priority = task.priority;
+      priority.title = `Priority: ${task.priority}`;
+      row.append(priority);
+    }
+
+    row.addEventListener("click", () => {
+      const current = findTask(task.id);
+      if (current) openTaskDialog(current);
+    });
+    list.append(row);
+  }
 }
 
 function renderColumn(column) {
@@ -730,6 +783,7 @@ async function init() {
       $("#board-path").textContent = "No workspace";
       setStatus("Choose a workspace folder");
       renderProjectOptions();
+      renderTaskIndex();
       openWorkspaceDialog();
       return;
     }

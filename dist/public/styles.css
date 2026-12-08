@@ -141,10 +141,10 @@ code {
 }
 
 .rail {
-  flex: 0 0 232px;
+  flex: 0 0 272px;
   display: flex;
   flex-direction: column;
-  width: 232px;
+  width: 272px;
   padding: 14px 10px 10px;
   border-right: 1px solid var(--line);
   background: var(--bg);
@@ -195,6 +195,24 @@ code {
   flex: 1;
   flex-direction: column;
   min-height: 0;
+}
+
+.rail-projects {
+  flex: 0 1 auto;
+  max-height: 38%;
+}
+
+.rail-tasks {
+  flex: 1;
+  min-height: 0;
+  margin-top: 12px;
+}
+
+.rail-count {
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0;
 }
 
 .rail-label {
@@ -256,6 +274,84 @@ code {
 
 .project-empty {
   margin: 4px 8px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.task-index {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.task-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.task-row:hover {
+  background: var(--pill);
+  color: var(--fg);
+}
+
+.task-row .task-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--faint);
+  border-radius: 50%;
+}
+
+.task-dot[data-status="in-progress"] {
+  border-color: var(--amber);
+}
+
+.task-dot[data-status="done"] {
+  border-color: var(--green);
+  background: var(--green);
+}
+
+.task-prio {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.task-prio[data-priority="low"] {
+  background: var(--muted);
+}
+
+.task-prio[data-priority="medium"] {
+  background: var(--amber);
+}
+
+.task-prio[data-priority="high"] {
+  background: var(--red);
+}
+
+.task-empty {
+  margin: 2px 8px;
   color: var(--faint);
   font-size: 12px;
 }
@@ -974,8 +1070,8 @@ select {
 
 @media (max-width: 900px) {
   .rail {
-    flex-basis: 200px;
-    width: 200px;
+    flex-basis: 240px;
+    width: 240px;
   }
 }
 
@@ -1001,6 +1097,14 @@ select {
     align-items: center;
     gap: 8px;
     overflow: hidden;
+  }
+  .rail-tasks {
+    display: none;
+  }
+
+  .rail-projects {
+    flex: 0 0 auto;
+    max-height: none;
   }
 
   .rail-label {
