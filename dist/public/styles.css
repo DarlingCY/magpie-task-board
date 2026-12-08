@@ -175,11 +175,6 @@ code {
   padding: 0 0 10px;
 }
 
-.rail-all {
-  font-size: 13.5px;
-  font-weight: 600;
-}
-
 .rail-section {
   display: flex;
   flex: 1;
@@ -198,11 +193,9 @@ code {
   align-items: center;
   justify-content: space-between;
   padding: 0 6px 4px;
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  color: var(--fg-2);
+  font-size: 13px;
+  font-weight: 400;
 }
 
 .rail-label-toggle {
@@ -220,7 +213,7 @@ code {
 }
 
 .rail-label-toggle:hover {
-  color: var(--fg-2);
+  color: var(--fg);
 }
 
 .rail-label-toggle svg {
