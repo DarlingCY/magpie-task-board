@@ -89,35 +89,77 @@ async function refreshProjects() {
   state.root = data.root ?? "";
   state.projects = data.projects;
   $("#new-project").disabled = !state.root;
+  renderWorkspaceName();
   renderProjectOptions();
 }
 
+function renderWorkspaceName() {
+  const name = basename(state.root) || "No workspace";
+  const label = $("#workspace-name");
+  label.textContent = name;
+  label.title = state.root || "";
+  $("#crumb-workspace").textContent = name;
+}
+
 function renderProjectOptions() {
-  const select = $("#project-select");
-  const previous = state.selected;
-  select.replaceChildren();
-
+  const list = $("#project-list");
+  list.replaceChildren();
+  if (!state.root) {
+    const empty = document.createElement("p");
+    empty.className = "project-empty";
+    empty.textContent = "Choose a workspace folder";
+    list.append(empty);
+    return;
+  }
   if (state.projects.length === 0) {
-    select.append(new Option("Workspace (no board)", "."));
-  } else {
-    for (const project of state.projects) {
-      const suffix = project.counts.total ? ` · ${project.counts.total}` : "";
-      select.append(new Option(`${project.name}${suffix}`, project.id));
-    }
+    const empty = document.createElement("p");
+    empty.className = "project-empty";
+    empty.textContent = "No boards yet";
+    list.append(empty);
+    return;
+  }
+  for (const project of state.projects) list.append(createProjectRow(project));
+  syncProjectSelection();
+}
+
+function createProjectRow(project) {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = "project";
+  row.dataset.projectId = project.id;
+  row.setAttribute("aria-label", `Open ${project.name}`);
+
+  const name = document.createElement("span");
+  name.className = "project-name";
+  name.textContent = project.name;
+  row.append(name);
+
+  if (project.counts.total > 0) {
+    const count = document.createElement("span");
+    count.className = "project-count";
+    count.textContent = String(project.counts.total);
+    row.append(count);
   }
 
-  if ([...select.options].some((option) => option.value === state.selected)) {
-    select.value = state.selected;
-  } else if (select.options.length > 0) {
-    select.selectedIndex = 0;
-    state.selected = select.value;
+  row.addEventListener("click", () => {
+    selectProject(project.id).catch((error) => showToast(error.message, true));
+  });
+  return row;
+}
+
+function syncProjectSelection() {
+  for (const row of document.querySelectorAll(".project")) {
+    const active = row.dataset.projectId === state.selected;
+    row.classList.toggle("active", active);
+    if (active) row.setAttribute("aria-current", "page");
+    else row.removeAttribute("aria-current");
   }
-  if (previous !== state.selected) select.value = state.selected;
 }
 
 async function selectProject(id, { persist = true } = {}) {
   state.selected = id || ".";
   if (persist) localStorage.setItem(STORAGE_KEY, state.selected);
+  syncProjectSelection();
   await loadBoard();
 }
 
@@ -127,16 +169,17 @@ async function loadBoard() {
   state.board = view;
   state.selected = view.project.id;
   ensureProjectOption(view.project);
+  syncProjectSelection();
   renderHeader();
   renderBoard();
 }
 
 function ensureProjectOption(project) {
-  const select = $("#project-select");
-  if (![...select.options].some((option) => option.value === project.id)) {
-    select.append(new Option(project.name, project.id));
+  const selector = `.project[data-project-id="${CSS.escape(project.id)}"]`;
+  if (!document.querySelector(selector)) {
+    $("#project-list").append(createProjectRow(project));
   }
-  select.value = project.id;
+  syncProjectSelection();
 }
 
 function renderHeader() {
@@ -146,22 +189,28 @@ function renderHeader() {
   $("#board-path").textContent = path;
   $("#board-path").title = board.boardPath;
   $("#board-file").textContent = path;
+  $("#rail-path").textContent = path;
+  $("#rail-path").title = board.boardPath;
+  $("#crumb-project").textContent = board.project.name;
   $("#new-task").disabled = !board.exists;
   $("#empty-board").hidden = board.exists;
   $("#board").hidden = !board.exists;
+
+  const counts = board.project.counts;
+  $("#board-count").textContent = counts.total
+    ? `${counts.total} task${counts.total === 1 ? "" : "s"}`
+    : "No tasks";
 
   if (!board.exists) {
     setStatus("No board yet");
     return;
   }
 
-  const counts = board.project.counts;
   const updated = board.project.updatedAt
     ? ` · updated ${formatDate(board.project.updatedAt)}`
     : "";
   setStatus(
-    `${counts.total} task${counts.total === 1 ? "" : "s"} · ` +
-      `${counts.todo} to do · ${counts["in-progress"]} in progress · ${counts.done} done${updated}`,
+    `${counts.todo} to do · ${counts["in-progress"]} in progress · ${counts.done} done${updated}`,
   );
 }
 
@@ -191,7 +240,14 @@ function renderColumn(column) {
   const count = document.createElement("span");
   count.className = "count";
   count.textContent = String(column.tasks.length);
-  header.append(dot, title, count);
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "icon-btn column-add";
+  add.dataset.addStatus = column.status;
+  add.title = `Add to ${title.textContent}`;
+  add.setAttribute("aria-label", `Add a task to ${title.textContent}`);
+  add.textContent = "+";
+  header.append(dot, title, count, add);
 
   const cards = document.createElement("div");
   cards.className = "cards";
@@ -251,6 +307,9 @@ function renderCard(task) {
   const fragment = $("#card-template").content.cloneNode(true);
   const card = fragment.querySelector(".card");
   card.dataset.taskId = task.id;
+  const taskId = card.querySelector(".task-id");
+  taskId.textContent = task.id;
+  taskId.title = task.id;
   card.dataset.priority = task.priority;
   card.setAttribute("aria-label", `${task.title} — open task`);
 
@@ -606,8 +665,11 @@ async function createProject(event) {
 function bindEvents() {
   $("#workspace").addEventListener("click", openWorkspaceDialog);
   $("#workspace-form").addEventListener("submit", saveWorkspace);
-  $("#project-select").addEventListener("change", (event) => {
-    selectProject(event.target.value).catch((error) => showToast(error.message, true));
+  $("#board").addEventListener("click", (event) => {
+    const add = event.target.closest("[data-add-status]");
+    if (!add) return;
+    event.preventDefault();
+    openTaskDialog(null, add.dataset.addStatus);
   });
   $("#new-task").addEventListener("click", () => {
     if (state.board?.exists) openTaskDialog(null);
@@ -662,6 +724,7 @@ async function init() {
   try {
     const workspace = await api("/api/workspace");
     state.root = workspace.root ?? "";
+    renderWorkspaceName();
     if (!workspace.configured) {
       $("#board-path").textContent = "No workspace";
       setStatus("Choose a workspace folder");

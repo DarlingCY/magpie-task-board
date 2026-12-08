@@ -7,63 +7,108 @@
     <title>Task Board</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
+    <script src="/theme.js"></script>
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">▤</span>
-        <div class="brand-text">
-          <h1>Task Board</h1>
-          <p id="board-path" class="board-path">Loading…</p>
+    <div class="app">
+      <aside class="rail">
+        <div class="rail-head">
+          <span class="brand-mark" aria-hidden="true">▤</span>
+          <div class="rail-title">
+            <strong>Task Board</strong>
+            <span id="workspace-name" class="rail-sub" title="">Workspace</span>
+          </div>
+          <button
+            id="workspace"
+            class="icon-btn"
+            type="button"
+            title="Change workspace folder"
+            aria-label="Change workspace folder"
+          >
+            ⌂
+          </button>
         </div>
-      </div>
-      <div class="toolbar">
-        <button id="workspace" class="btn ghost" type="button" title="Change workspace folder">
-          Workspace
-        </button>
-        <label class="field inline">
-          <span class="field-label">Project</span>
-          <select id="project-select" aria-label="Project"></select>
-        </label>
-        <button id="refresh" class="btn ghost" type="button">Refresh</button>
-        <button id="new-project" class="btn ghost" type="button">New project</button>
-        <button id="new-task" class="btn primary" type="button">+ New task</button>
-      </div>
-    </header>
 
-    <main class="page">
-      <section id="empty-board" class="empty-board" hidden>
-        <div class="empty-mark" aria-hidden="true">▤</div>
-        <h2>No TaskBoard.md here yet</h2>
-        <p>Create a board to keep this project's tasks next to its code.</p>
-        <button id="create-root-board" class="btn primary" type="button">
-          Create board
-        </button>
-      </section>
-      <section id="board" class="board" aria-label="Task board"></section>
-    </main>
+        <div class="rail-section">
+          <div class="rail-label">
+            <span>Projects</span>
+            <button
+              id="new-project"
+              class="icon-btn rail-add"
+              type="button"
+              title="New project"
+              aria-label="New project"
+            >
+              +
+            </button>
+          </div>
+          <nav id="project-list" class="project-list" aria-label="Projects"></nav>
+        </div>
 
-    <footer class="footer">
-      <span id="status-line" class="status-line">Ready</span>
-      <span class="footer-hint">
-        Source of truth: <code id="board-file">TaskBoard.md</code>
-        <span class="dot">·</span>
-        MCP: <code>taskboard mcp</code>
-      </span>
-    </footer>
+        <div class="rail-foot">
+          <span id="rail-path" class="rail-path">TaskBoard.md</span>
+          <span class="rail-note">Committed with the project</span>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topline">
+          <div class="crumbs">
+            <span id="crumb-workspace" class="crumb-muted">Workspace</span>
+            <span class="crumb-sep" aria-hidden="true">/</span>
+            <strong id="crumb-project">Board</strong>
+          </div>
+          <div class="topline-actions">
+            <button id="refresh" class="btn ghost" type="button">Refresh</button>
+            <button id="new-task" class="btn primary" type="button">
+              + New task
+            </button>
+          </div>
+        </header>
+
+        <div class="viewbar">
+          <span class="viewtab">Board</span>
+          <span id="board-count" class="viewcount"></span>
+          <span class="grow"></span>
+          <span id="board-path" class="board-path">TaskBoard.md</span>
+        </div>
+
+        <section class="page">
+          <section id="empty-board" class="empty-board" hidden>
+            <div class="empty-mark" aria-hidden="true">▤</div>
+            <h2>No TaskBoard.md here yet</h2>
+            <p>Create a board to keep this project's tasks next to its code.</p>
+            <button id="create-root-board" class="btn primary" type="button">
+              Create board
+            </button>
+          </section>
+          <section id="board" class="board" aria-label="Task board"></section>
+        </section>
+
+        <footer class="footer">
+          <span id="status-line" class="status-line">Ready</span>
+          <span class="footer-hint">
+            Source of truth: <code id="board-file">TaskBoard.md</code>
+            <span class="dot">·</span>
+            MCP: <code>taskboard mcp</code>
+          </span>
+        </footer>
+      </main>
+    </div>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
     <template id="card-template">
       <article class="card" draggable="true" tabindex="0" role="button">
         <div class="card-top">
+          <span class="task-id"></span>
           <span class="priority-chip" hidden></span>
-          <span class="comment-count" hidden></span>
         </div>
         <h3 class="card-title"></h3>
         <p class="card-description" hidden></p>
         <div class="card-meta">
           <div class="tags"></div>
+          <span class="comment-count" hidden></span>
           <time class="card-updated"></time>
         </div>
       </article>

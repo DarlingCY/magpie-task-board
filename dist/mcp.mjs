@@ -1182,7 +1182,7 @@ function createTools(service) {
 var package_default = {
   name: "magpie-task-board",
   version: "0.1.0",
-  description: "Project-local TaskBoard.md task board: To Do / In Progress / Done columns, comments, a web UI, and a Magpie Library plugin that registers the MCP server automatically",
+  description: "Project-local TaskBoard.md task board with a Magpie sidebar page, To Do / In Progress / Done columns, comments, and an MCP server registered by the Library plugin",
   type: "module",
   main: "./index.mjs",
   license: "MIT",

@@ -52,6 +52,9 @@ describe("HTTP board UI server", () => {
     const script = await fetch(`${server.url}/app.js`);
     expect(script.status).toBe(200);
     expect(await script.text()).toContain("openTaskDialog");
+    const theme = await fetch(`${server.url}/theme.js`);
+    expect(theme.status).toBe(200);
+    expect(await theme.text()).toContain("dataset.theme");
     expect((await fetch(`${server.url}/nope`)).status).toBe(404);
   });
 
