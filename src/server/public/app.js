@@ -815,4 +815,17 @@ setInterval(async () => {
     // A background refresh must never interrupt local editing.
   }
 }, 20_000);
+
+// The service makes a new session token when it restarts (plugin update,
+// reinstall, host reload). A page loaded before that keeps the old cookie and
+// would sit on a 401; reload once so it picks up the new token and assets.
+setInterval(async () => {
+  if (document.hidden) return;
+  try {
+    const response = await fetch("/api/health", { cache: "no-store" });
+    if (response.status === 401) location.reload();
+  } catch {
+    // service restarting: try again on the next beat
+  }
+}, 15_000);
 init();
