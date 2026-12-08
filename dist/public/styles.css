@@ -163,26 +163,12 @@ code {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 0 4px 10px;
+  padding: 0 0 10px;
 }
 
 .rail-all {
-  gap: 9px;
-  padding: 4px 6px;
   font-size: 13.5px;
   font-weight: 600;
-}
-
-.brand-mark {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: 15px;
-  line-height: 1;
 }
 
 .rail-section {
