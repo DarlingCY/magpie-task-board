@@ -21,6 +21,11 @@ import {
   type TaskStatus,
   type TaskWithProject,
 } from "./types.ts";
+import {
+  planTransition,
+  type WorkflowAction,
+  type WorkflowContext,
+} from "./workflow.ts";
 
 export interface TaskBoardServiceOptions {
   /** JSON registry of project folders. */
@@ -37,6 +42,11 @@ export interface ResolvedProject {
   directory: string;
   store: BoardStore;
   exists: boolean;
+}
+
+export interface StartTaskOptions {
+  /** True only when the user confirmed the pending question (leaves confirm). */
+  userConfirmed?: boolean;
 }
 
 /**
@@ -165,6 +175,39 @@ export class TaskBoardService {
     return (await this.#existingStore(project)).deleteTask(taskId);
   }
 
+  /**
+   * Enters work on a task: todo -> in-progress; in-progress is a no-op;
+   * confirm -> in-progress only when the user confirmed (userConfirmed).
+   */
+  async startTask(
+    project: string | undefined,
+    taskId: string,
+    options: StartTaskOptions = {},
+  ): Promise<Task> {
+    return this.#applyWorkflow(project, taskId, "start", {
+      userConfirmed: options.userConfirmed,
+    });
+  }
+
+  /**
+   * Parks a task on a human decision: todo/in-progress -> confirm, recording
+   * the required question as a comment. A task already in confirm stays there.
+   */
+  async requestConfirmation(
+    project: string | undefined,
+    taskId: string,
+    question: string,
+  ): Promise<Task> {
+    return this.#applyWorkflow(project, taskId, "request_confirmation", {
+      question,
+    });
+  }
+
+  /** Delivers a task: in-progress -> deleted, returning the deleted task. */
+  async completeTask(project: string | undefined, taskId: string): Promise<Task> {
+    return this.#applyWorkflow(project, taskId, "complete");
+  }
+
   async addComment(
     project: string | undefined,
     taskId: string,
@@ -179,6 +222,25 @@ export class TaskBoardService {
     commentId: string,
   ): Promise<Comment> {
     return (await this.#existingStore(project)).deleteComment(taskId, commentId);
+  }
+
+  async #applyWorkflow(
+    project: string | undefined,
+    taskId: string,
+    action: WorkflowAction,
+    context: WorkflowContext = {},
+  ): Promise<Task> {
+    const store = await this.#existingStore(project);
+    const task = await store.readTask(taskId);
+    const plan = planTransition(task.status, action, context);
+    if (plan.delete) return store.deleteTask(taskId);
+    const comment =
+      plan.comment === undefined ? null : await store.addComment(taskId, plan.comment);
+    if (plan.status !== undefined && plan.status !== task.status) {
+      return store.moveTask(taskId, plan.status);
+    }
+    if (comment) return { ...task, comments: [...task.comments, comment] };
+    return task;
   }
 
   async #defaultEntry(): Promise<RegisteredProject> {

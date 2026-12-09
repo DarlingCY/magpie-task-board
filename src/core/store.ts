@@ -204,6 +204,11 @@ export class BoardStore {
     }, false);
   }
 
+  /** Reads one task by id; throws not_found when the board or task is missing. */
+  async readTask(taskId: string): Promise<Task> {
+    return findTask(await this.read(), taskId);
+  }
+
   async addComment(taskId: string, body: string): Promise<Comment> {
     const text = normalizeBody(body);
     if (!text) throw new BoardError("invalid", "Comment body is required.");
