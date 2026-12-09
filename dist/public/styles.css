@@ -311,6 +311,16 @@ code {
   height: 15px;
 }
 
+.rail-settings.spinning svg {
+  animation: rail-spin 0.8s linear infinite;
+}
+
+@keyframes rail-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .rail-version {
   margin-left: auto;
   color: var(--muted);
@@ -330,8 +340,7 @@ code {
 .page {
   flex: 1;
   min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 /* ---------- board ---------- */
@@ -339,8 +348,10 @@ code {
 .board {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  align-items: start;
   gap: 16px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
   padding: 8px 12px 20px;
 }
 
@@ -349,10 +360,13 @@ code {
   flex-direction: column;
   gap: 9px;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .column-header {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   padding: 4px 2px 5px;
@@ -395,9 +409,11 @@ code {
 
 .cards {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 8px;
   min-height: 56px;
+  overflow-y: auto;
   border-radius: 10px;
 }
 
@@ -496,6 +512,11 @@ code {
 }
 
 .card-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
   margin: 3px 0 0;
   font-size: 13px;
   font-weight: 500;
@@ -672,6 +693,58 @@ code {
   grid-template-columns: minmax(0, 1fr) 104px 80px;
   gap: 12px;
   align-items: end;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.setting-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.setting-copy .hint {
+  margin: 0;
+}
+
+.switch {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--pill);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.switch[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.switch[aria-checked="true"]::after {
+  transform: translateX(16px);
+  background: var(--accent-fg);
 }
 
 .select {

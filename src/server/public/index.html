@@ -63,6 +63,27 @@
 
         <div class="rail-foot">
           <button
+            id="refresh-board"
+            class="rail-settings"
+            type="button"
+            title="刷新看板"
+            aria-label="刷新看板"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M20 11a8 8 0 1 0-2.3 5.7" />
+              <path d="M20 4v7h-7" />
+            </svg>
+            <span>刷新</span>
+          </button>
+          <button
             id="settings"
             class="rail-settings"
             type="button"
@@ -378,6 +399,21 @@
               placeholder="C:\Users\me\Projects"
             />
           </label>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <span class="field-label">自动刷新</span>
+              <p class="hint">每 15 秒检查一次看板的外部修改。</p>
+            </div>
+            <button
+              id="auto-refresh"
+              class="switch"
+              type="button"
+              role="switch"
+              aria-checked="true"
+              aria-label="自动刷新"
+              title="每 15 秒检查一次看板的外部修改"
+            ></button>
+          </div>
           <p class="hint">
             会在这个文件夹及其下两层目录中查找 TaskBoard.md。
           </p>

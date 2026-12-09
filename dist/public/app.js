@@ -15,6 +15,7 @@ const state = {
   editingProject: null,
   dragId: null,
   dragProject: null,
+  autoRefresh: true,
   suppressClickUntil: 0,
 };
 
@@ -26,6 +27,26 @@ const TOKEN =
   document.querySelector('meta[name="taskboard-token"]')?.content ?? "";
 
 const toastState = { timer: null };
+
+const AUTO_REFRESH_KEY = "taskboard.auto-refresh";
+const AUTO_REFRESH_MS = 15_000;
+
+function storedAutoRefresh() {
+  try {
+    const value = localStorage.getItem(AUTO_REFRESH_KEY);
+    return value === null ? true : value === "1";
+  } catch {
+    return true;
+  }
+}
+
+function rememberAutoRefresh(enabled) {
+  try {
+    localStorage.setItem(AUTO_REFRESH_KEY, enabled ? "1" : "0");
+  } catch {
+    // Sandboxed frames have no storage; the choice lasts for this page.
+  }
+}
 
 async function api(path, { method = "GET", body } = {}) {
   const options = { method, headers: {} };
@@ -201,7 +222,17 @@ function renderBoard() {
     container.replaceChildren();
     return;
   }
+  const scrollTops = new Map(
+    [...container.querySelectorAll(".column")].map((column) => [
+      column.dataset.status,
+      column.querySelector(".cards")?.scrollTop ?? 0,
+    ]),
+  );
   container.replaceChildren(...board.columns.map(renderColumn));
+  for (const column of container.querySelectorAll(".column")) {
+    const cards = column.querySelector(".cards");
+    if (cards) cards.scrollTop = scrollTops.get(column.dataset.status) ?? 0;
+  }
 }
 
 function renderColumn(column) {
@@ -338,7 +369,9 @@ function renderCard(task) {
     comments.textContent = `${task.comments.length} 条评论`;
   }
 
-  card.querySelector(".card-title").textContent = task.title;
+  const cardTitle = card.querySelector(".card-title");
+  cardTitle.textContent = task.title;
+  cardTitle.title = task.title;
   const projectLabel = card.querySelector(".card-project");
   if (task.projectName) {
     projectLabel.hidden = false;
@@ -645,6 +678,27 @@ async function refreshBoard() {
   await loadBoard();
 }
 
+async function refreshNow() {
+  const button = $("#refresh-board");
+  if (button.classList.contains("spinning")) return;
+  button.classList.add("spinning");
+  try {
+    await refreshBoard();
+    showToast("看板已刷新");
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    button.classList.remove("spinning");
+  }
+}
+
+function setAutoRefresh(enabled) {
+  state.autoRefresh = enabled;
+  rememberAutoRefresh(enabled);
+  $("#auto-refresh").setAttribute("aria-checked", String(enabled));
+  if (enabled) void refreshNow();
+}
+
 async function refreshAfterMutation() {
   await refreshProjects();
   await loadBoard();
@@ -896,6 +950,14 @@ function bindEvents() {
     true,
   );
   $("#settings").addEventListener("click", openWorkspaceDialog);
+  state.autoRefresh = storedAutoRefresh();
+  $("#auto-refresh").setAttribute("aria-checked", String(state.autoRefresh));
+  $("#refresh-board").addEventListener("click", () => {
+    void refreshNow();
+  });
+  $("#auto-refresh").addEventListener("click", () => {
+    setAutoRefresh(!state.autoRefresh);
+  });
   $("#save-workspace").addEventListener("click", saveWorkspace);
   $("#save-project").addEventListener("click", createProject);
   $("#save-task").addEventListener("click", saveTask);
@@ -925,7 +987,7 @@ function bindEvents() {
     form.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || event.isComposing) return;
       if (event.target instanceof HTMLTextAreaElement) return;
-      if (event.target instanceof Element && event.target.closest(".select")) return;
+      if (event.target instanceof Element && event.target.closest(".select, button")) return;
       event.preventDefault();
       if (form.id === "task-form") saveTask(event);
       else if (form.id === "workspace-form") saveWorkspace(event);
@@ -995,20 +1057,25 @@ async function init() {
 }
 
 
-setInterval(async () => {
+setInterval(() => {
   if (
+    !state.autoRefresh ||
     document.hidden ||
     state.dragId ||
     document.querySelector("dialog[open]")
   ) {
     return;
   }
-  try {
-    await refreshBoard();
-  } catch {
+  refreshBoard().catch(() => {
     // A background refresh must never interrupt local editing.
+  });
+}, AUTO_REFRESH_MS);
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.autoRefresh) {
+    refreshBoard().catch(() => {});
   }
-}, 20_000);
+});
 
 // The service makes a new session token when it restarts (plugin update,
 // reinstall, host reload). A page loaded before that keeps the old cookie and
