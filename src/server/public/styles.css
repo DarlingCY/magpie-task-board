@@ -577,7 +577,7 @@ code {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: 8px;
+  margin-top: 3px;
   color: var(--muted);
   font-size: 11px;
 }
