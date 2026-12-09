@@ -407,7 +407,7 @@ code {
 .column {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 5px;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -418,7 +418,7 @@ code {
   flex: none;
   align-items: center;
   gap: 8px;
-  padding: 4px 2px 5px;
+  padding: 4px 2px 3px;
 }
 
 .column-dot {
