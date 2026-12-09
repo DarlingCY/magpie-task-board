@@ -580,6 +580,172 @@ function setupSelect(wrapper) {
   renderSelect(widget);
 }
 
+function escapeHtml(text) {
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function renderInlineMarkdown(text) {
+  let html = escapeHtml(text);
+  html = html.replace(/`([^`\n]+)`/g, (_, code) => `<code>${code}</code>`);
+  html = html.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+    const safe = /^(https?:\/\/|mailto:)/i.test(url) ? url : "#";
+    return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+  html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  html = html.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  return html;
+}
+
+function renderMarkdown(source) {
+  const root = document.createElement("div");
+  root.className = "markdown";
+  const lines = String(source ?? "").replace(/\r\n?/g, "\n").split("\n");
+  let index = 0;
+  const push = (html) => root.insertAdjacentHTML("beforeend", html);
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) {
+      index += 1;
+      continue;
+    }
+    if (/^```/.test(line)) {
+      index += 1;
+      const code = [];
+      while (index < lines.length && !/^```\s*$/.test(lines[index])) {
+        code.push(lines[index]);
+        index += 1;
+      }
+      index += 1;
+      const pre = document.createElement("pre");
+      const codeEl = document.createElement("code");
+      codeEl.textContent = code.join("\n");
+      pre.append(codeEl);
+      root.append(pre);
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+      index += 1;
+      continue;
+    }
+    if (/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(line)) {
+      push("<hr />");
+      index += 1;
+      continue;
+    }
+    if (/^>\s?/.test(line)) {
+      const quote = [];
+      while (index < lines.length) {
+        const item = /^>\s?(.*)$/.exec(lines[index]);
+        if (!item) break;
+        quote.push(item[1]);
+        index += 1;
+      }
+      push(`<blockquote>${quote.map(renderInlineMarkdown).join("<br />")}</blockquote>`);
+      continue;
+    }
+    const ordered = /^\s*\d+\.\s+/.test(line);
+    if (ordered || /^\s*[-*+]\s+/.test(line)) {
+      const items = [];
+      while (index < lines.length) {
+        const item = ordered
+          ? /^\s*\d+\.\s+(.*)$/.exec(lines[index])
+          : /^\s*[-*+]\s+(.*)$/.exec(lines[index]);
+        if (!item) break;
+        items.push(`<li>${renderInlineMarkdown(item[1])}</li>`);
+        index += 1;
+      }
+      push(ordered ? `<ol>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`);
+      continue;
+    }
+    const paragraph = [];
+    while (index < lines.length && lines[index].trim()) {
+      if (
+        /^(#{1,6})\s+/.test(lines[index]) ||
+        /^```/.test(lines[index]) ||
+        /^>\s?/.test(lines[index]) ||
+        /^\s*[-*+]\s+/.test(lines[index]) ||
+        /^\s*\d+\.\s+/.test(lines[index])
+      ) {
+        break;
+      }
+      paragraph.push(lines[index]);
+      index += 1;
+    }
+    push(`<p>${paragraph.map(renderInlineMarkdown).join("<br />")}</p>`);
+  }
+  return root;
+}
+
+function renderDescriptionPreview() {
+  const preview = $("#task-description-preview");
+  const source = $("#task-description").value;
+  preview.replaceChildren();
+  if (!source.trim()) {
+    const empty = document.createElement("p");
+    empty.className = "markdown-empty";
+    empty.textContent = "暂无描述。切换到「源码」添加内容。";
+    preview.append(empty);
+    return;
+  }
+  preview.append(renderMarkdown(source));
+}
+
+function autoGrowDescription() {
+  const textarea = $("#task-description");
+  textarea.style.height = "auto";
+  const border = textarea.offsetHeight - textarea.clientHeight;
+  textarea.style.height = `${textarea.scrollHeight + border}px`;
+}
+
+function setDescriptionMode(mode) {
+  const sourceMode = mode === "source";
+  const source = $("#task-description");
+  const preview = $("#task-description-preview");
+  source.hidden = !sourceMode;
+  preview.hidden = sourceMode;
+  for (const button of document.querySelectorAll("[data-description-mode]")) {
+    const active = button.dataset.descriptionMode === mode;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+  if (sourceMode) {
+    autoGrowDescription();
+    source.focus();
+  } else {
+    renderDescriptionPreview();
+  }
+}
+
+function toggleCommentMode(button) {
+  const item = button.closest(".comment-item");
+  const body = item?.querySelector(".comment-body");
+  if (!item || !body) return;
+  const task = findTask(state.editingTaskId, state.editingProject ?? state.selected);
+  const comment = task?.comments.find((entry) => entry.id === button.dataset.commentId);
+  if (!comment) return;
+  if (body.dataset.mode === "source") {
+    body.replaceChildren(renderMarkdown(comment.body));
+    body.dataset.mode = "preview";
+    button.textContent = "源码";
+  } else {
+    const source = document.createElement("pre");
+    source.className = "comment-source";
+    source.textContent = comment.body;
+    body.replaceChildren(source);
+    body.dataset.mode = "source";
+    button.textContent = "预览";
+  }
+}
+
 function openTaskDialog(task, defaultStatus = "todo") {
   const creating = !task;
   if (creating && state.selected === ALL_TASKS && state.projects.length === 0) {
@@ -618,6 +784,7 @@ function openTaskDialog(task, defaultStatus = "todo") {
   $("#comment-list").replaceChildren();
   if (task) renderComments(task);
   syncSelects();
+  setDescriptionMode("preview");
 
   const dialog = $("#task-dialog");
   if (!dialog.open) dialog.showModal();
@@ -644,14 +811,23 @@ function renderComments(task) {
 
     const content = document.createElement("div");
     content.className = "comment-content";
-    const body = document.createElement("p");
+    const body = document.createElement("div");
     body.className = "comment-body";
-    body.textContent = comment.body;
+    body.dataset.mode = "preview";
+    body.append(renderMarkdown(comment.body));
+    const meta = document.createElement("div");
+    meta.className = "comment-meta";
     const time = document.createElement("time");
     time.className = "comment-time";
     time.dateTime = comment.createdAt;
     time.textContent = formatDate(comment.createdAt, true);
-    content.append(body, time);
+    const mode = document.createElement("button");
+    mode.type = "button";
+    mode.className = "comment-mode";
+    mode.dataset.commentId = comment.id;
+    mode.textContent = "源码";
+    meta.append(time, mode);
+    content.append(body, meta);
 
     const remove = document.createElement("button");
     remove.type = "button";
@@ -1001,9 +1177,18 @@ function bindEvents() {
     }
   });
   $("#comment-list").addEventListener("click", (event) => {
+    const modeButton = event.target.closest(".comment-mode");
+    if (modeButton) {
+      toggleCommentMode(modeButton);
+      return;
+    }
     const button = event.target.closest(".comment-delete");
     if (button) deleteComment(button.dataset.commentId);
   });
+  for (const button of document.querySelectorAll("[data-description-mode]")) {
+    button.addEventListener("click", () => setDescriptionMode(button.dataset.descriptionMode));
+  }
+  $("#task-description").addEventListener("input", autoGrowDescription);
   for (const button of document.querySelectorAll("[data-close-dialog]")) {
     button.addEventListener("click", () => {
       document.getElementById(button.dataset.closeDialog)?.close();

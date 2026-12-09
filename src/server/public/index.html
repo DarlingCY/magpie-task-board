@@ -279,14 +279,35 @@
               <select id="task-project" hidden></select>
             </div>
           </div>
-          <label class="field">
-            <span class="field-label">描述</span>
+          <div class="field">
+            <div class="field-head">
+              <span class="field-label">描述</span>
+              <div class="segmented" role="group" aria-label="描述显示模式">
+                <button
+                  type="button"
+                  class="segmented-btn active"
+                  data-description-mode="preview"
+                  aria-pressed="true"
+                >
+                  预览
+                </button>
+                <button
+                  type="button"
+                  class="segmented-btn"
+                  data-description-mode="source"
+                  aria-pressed="false"
+                >
+                  源码
+                </button>
+              </div>
+            </div>
+            <div id="task-description-preview" class="description-preview"></div>
             <textarea
               id="task-description"
-              rows="5"
-              placeholder="Markdown 备注、验收标准…"
+              placeholder="支持 Markdown：**加粗**、`代码`、- 列表、[链接](https://…)"
+              hidden
             ></textarea>
-          </label>
+          </div>
           <p id="task-error" class="form-error" hidden></p>
 
           <section id="comments-section" class="comments" hidden>
@@ -299,7 +320,7 @@
               <textarea
                 id="comment-body"
                 rows="2"
-                placeholder="添加评论…"
+                placeholder="添加评论…（支持 Markdown）"
               ></textarea>
               <button id="add-comment" class="btn ghost" type="button">
                 添加评论
