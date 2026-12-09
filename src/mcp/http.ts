@@ -1,10 +1,9 @@
-import { isRecord } from "../core/json.ts";
+import type { TaskBoardService } from "../core/service.ts";
 import { createMcpHandler } from "./server.ts";
 import type { RpcResponse } from "./protocol.ts";
 
 export interface McpHttpOptions {
-  root: () => string | null;
-  defaultProject?: string;
+  service: TaskBoardService;
 }
 
 const MAX_BODY = 2 * 1024 * 1024;
@@ -32,23 +31,7 @@ function rpcError(
  * The board service already listens on loopback, so this shares its port.
  */
 export function createMcpHttpHandler(options: McpHttpOptions) {
-  let cache: {
-    root: string;
-    handle: (message: unknown) => Promise<RpcResponse | null>;
-  } | null = null;
-
-  const handlerFor = (root: string) => {
-    if (!cache || cache.root !== root) {
-      cache = {
-        root,
-        handle: createMcpHandler({
-          root,
-          defaultProject: options.defaultProject,
-        }),
-      };
-    }
-    return cache.handle;
-  };
+  const handle = createMcpHandler({ service: options.service });
 
   return async (request: Request): Promise<Response> => {
     if (request.method !== "POST") {
@@ -72,15 +55,6 @@ export function createMcpHttpHandler(options: McpHttpOptions) {
     const messages: unknown[] = Array.isArray(message)
       ? message
       : [message];
-    const callsTools = messages.some(
-      (item) => isRecord(item) && item.method === "tools/call",
-    );
-    const root = options.root();
-    if (callsTools && !root) {
-      return rpcError(null, -32000, "请先选择工作区。");
-    }
-
-    const handle = handlerFor(root ?? process.cwd());
     const responses: RpcResponse[] = [];
     for (const item of messages) {
       const response = await handle(item);

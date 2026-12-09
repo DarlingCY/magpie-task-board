@@ -30,7 +30,7 @@ type Args = Record<string, unknown>;
 const PROJECT_SCHEMA = {
   type: "string",
   description:
-    "Project id from list_projects, a directory, or a TaskBoard.md path. Defaults to the server's project (the workspace root).",
+    "Project id from list_projects, its name, or its registered folder path. Defaults to the server's project.",
 };
 
 function textArg(args: Args, key: string, label = key): string {
@@ -55,11 +55,10 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "list_projects",
       title: "List projects",
       description:
-        "List task board projects under the workspace root (each has a TaskBoard.md).",
+        "List the registered task board projects (each has a TaskBoard.md).",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, openWorldHint: false },
       handler: async () => ({
-        root: service.root,
         projects: await service.listProjects(),
       }),
     },
@@ -78,27 +77,32 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
     },
     {
       name: "create_project",
-      title: "Create a project",
+      title: "Register a project",
       description:
-        "Create a project folder with an empty TaskBoard.md under the workspace root.",
+        "Register a folder as a project. Creates the folder and its TaskBoard.md when missing; registering an existing project is a no-op.",
       inputSchema: {
         type: "object",
         properties: {
-          name: { type: "string", description: "Display name for the board." },
           directory: {
             type: "string",
+            description: "Absolute folder path that holds the project's TaskBoard.md.",
+          },
+          name: {
+            type: "string",
             description:
-              "Optional folder relative to the workspace root (defaults to a slug of the name).",
+              "Board title, used when TaskBoard.md has to be created (defaults to the folder name).",
           },
         },
-        required: ["name"],
+        required: ["directory"],
         additionalProperties: false,
       },
       annotations: { destructiveHint: false, openWorldHint: false },
       handler: async (args) =>
-        service.createProject(
-          textArg(args, "name"),
-          typeof args.directory === "string" ? args.directory : undefined,
+        service.addProject(
+          textArg(args, "directory"),
+          typeof args.name === "string" && args.name.trim()
+            ? args.name
+            : undefined,
         ),
     },
     {

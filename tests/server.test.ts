@@ -1,18 +1,41 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { BoardStore } from "../src/core/store.ts";
 import { startBoardServer, type BoardServer } from "../src/server/app.ts";
-import type { AllTasksBoardView, BoardView, Comment, ProjectInfo, Task } from "../src/core/types.ts";
+import type {
+  AllTasksBoardView,
+  BoardView,
+  Comment,
+  ProjectInfo,
+  Task,
+} from "../src/core/types.ts";
 import { cleanup, tempDir } from "./helpers.ts";
 
 const dirs: string[] = [];
 const servers: BoardServer[] = [];
 
-async function makeServer() {
-  const root = await tempDir();
-  dirs.push(root);
-  const server = await startBoardServer({ root, port: 0 });
+async function makeServer(
+  options: {
+    token?: string;
+    version?: string;
+    projects?: string[];
+    projectsFile?: string;
+    workspaceFile?: string;
+  } = {},
+) {
+  const base = await tempDir();
+  dirs.push(base);
+  const server = await startBoardServer({
+    projectsFile: options.projectsFile ?? join(base, "projects.json"),
+    workspaceFile: options.workspaceFile,
+    projects: options.projects?.map((directory) => ({ directory })),
+    port: 0,
+    token: options.token,
+    version: options.version,
+  });
   servers.push(server);
-  return { root, server };
+  return { base, server };
 }
 
 async function request<T>(
@@ -29,8 +52,19 @@ async function request<T>(
   const text = await response.text();
   return {
     status: response.status,
-    data: text ? (JSON.parse(text) as T) : (null as T),
+    data: (text ? JSON.parse(text) : null) as T,
   };
+}
+
+async function addProject(
+  server: BoardServer,
+  directory: string,
+  name?: string,
+): Promise<{ status: number; data: { project: ProjectInfo } }> {
+  return request(server, "/api/projects/add", {
+    method: "POST",
+    body: { directory, name },
+  });
 }
 
 afterEach(async () => {
@@ -65,19 +99,36 @@ describe("HTTP board UI server", () => {
     expect((await fetch(`${server.url}/nope`)).status).toBe(404);
   });
 
-  test("supports the full project and task workflow", async () => {
-    const { root, server } = await makeServer();
+  test("starts with no projects and reports health", async () => {
+    const { server } = await makeServer();
+    const health = await request<{ ok: boolean }>(server, "/api/health");
+    expect(health.status).toBe(200);
+    expect(health.data).toEqual({ ok: true });
 
     const empty = await request<{ projects: ProjectInfo[] }>(server, "/api/projects");
     expect(empty.status).toBe(200);
-    expect(empty.data.projects).toEqual([]);
+    expect(empty.data).toEqual({ projects: [] });
+  });
 
-    const createdProject = await request<ProjectInfo>(server, "/api/projects", {
-      method: "POST",
-      body: { name: "Website", directory: "website" },
-    });
+  test("supports the full project and task workflow", async () => {
+    const { base, server } = await makeServer();
+    const website = join(base, "website");
+
+    const createdProject = await addProject(server, website, "Website");
     expect(createdProject.status).toBe(201);
-    expect(createdProject.data.id).toBe("website");
+    expect(createdProject.data.project.id).toBe("website");
+    expect(createdProject.data.project.name).toBe("Website");
+    expect(await Bun.file(join(website, "TaskBoard.md")).text()).toContain(
+      "# Website",
+    );
+
+    const again = await addProject(server, website);
+    expect(again.status).toBe(201);
+    expect(again.data.project.id).toBe("website");
+    expect(
+      (await request<{ projects: ProjectInfo[] }>(server, "/api/projects")).data
+        .projects,
+    ).toHaveLength(1);
 
     const createdTask = await request<Task>(
       server,
@@ -124,7 +175,7 @@ describe("HTTP board UI server", () => {
     expect(board.data.columns[2]!.tasks[0]!.comments).toHaveLength(1);
     expect(board.data.project.counts.done).toBe(1);
     expect(
-      await Bun.file(join(root, "website", "TaskBoard.md")).text(),
+      await Bun.file(join(website, "TaskBoard.md")).text(),
     ).toContain("Ready for review");
 
     const removedComment = await request<{ deleted: boolean }>(
@@ -143,50 +194,69 @@ describe("HTTP board UI server", () => {
 
     const after = await request<BoardView>(server, "/api/board?project=website");
     expect(after.data.columns[2]!.tasks).toEqual([]);
+
+    const removed = await request<{ removed: boolean }>(
+      server,
+      "/api/projects/remove",
+      { method: "POST", body: { project: "website" } },
+    );
+    expect(removed.status).toBe(200);
+    expect(removed.data).toEqual({ removed: true });
+    expect(await Bun.file(join(website, "TaskBoard.md")).exists()).toBe(true);
+    expect(
+      (await request<{ projects: ProjectInfo[] }>(server, "/api/projects")).data,
+    ).toEqual({ projects: [] });
+    expect(
+      (await request<{ error: string }>(server, "/api/board?project=website")).status,
+    ).toBe(404);
   });
 
-  test("returns a virtual empty board at the workspace root", async () => {
-    const { server } = await makeServer();
-    const board = await request<BoardView>(server, "/api/board?project=.");
+  test("uses the only project when a request omits the project", async () => {
+    const folder = await tempDir();
+    dirs.push(folder);
+    const { server } = await makeServer({ projects: [folder] });
+
+    const board = await request<BoardView>(server, "/api/board");
     expect(board.status).toBe(200);
     expect(board.data.exists).toBe(false);
     expect(board.data.columns).toHaveLength(3);
-  });
-  test("creates the workspace root board on demand", async () => {
-    const { root, server } = await makeServer();
-    const project = await request<ProjectInfo>(server, "/api/projects", {
-      method: "POST",
-      body: { name: "Workspace", directory: "." },
-    });
-    expect(project.status).toBe(201);
-    expect(project.data.id).toBe(".");
 
-    const task = await request<Task>(server, "/api/tasks?project=.", {
+    const task = await request<Task>(server, "/api/tasks", {
       method: "POST",
-      body: { title: "Root task" },
+      body: { title: "Default project task" },
     });
     expect(task.status).toBe(201);
-    expect(await Bun.file(join(root, "TaskBoard.md")).text()).toContain(
-      "### Root task",
+    expect(await Bun.file(join(folder, "TaskBoard.md")).text()).toContain(
+      "### Default project task",
     );
   });
 
+  test("asks for a project when several are registered", async () => {
+    const { base, server } = await makeServer();
+    await addProject(server, join(base, "one"));
+    await addProject(server, join(base, "two"));
+
+    const missing = await request<{ error: string }>(server, "/api/board");
+    expect(missing.status).toBe(400);
+    expect(missing.data.error).toContain("Project is required");
+
+    const board = await request<BoardView>(server, "/api/board?project=two");
+    expect(board.status).toBe(200);
+    expect(board.data.project.id).toBe("two");
+  });
+
   test("merges every board into an all-tasks view", async () => {
-    const { server } = await makeServer();
+    const { base, server } = await makeServer();
 
     const empty = await request<AllTasksBoardView>(server, "/api/board?all=1");
     expect(empty.status).toBe(200);
     expect(empty.data.exists).toBe(false);
 
-    await request(server, "/api/projects", {
-      method: "POST",
-      body: { name: "Root", directory: "." },
-    });
-    await request(server, "/api/projects", {
-      method: "POST",
-      body: { name: "Site", directory: "site" },
-    });
-    await request(server, "/api/tasks?project=.", {
+    const rootDir = join(base, "Root");
+    const siteDir = join(base, "Site");
+    await addProject(server, rootDir, "Root Board");
+    await addProject(server, siteDir, "Site Board");
+    await request(server, "/api/tasks?project=root", {
       method: "POST",
       body: { title: "Root task" },
     });
@@ -209,13 +279,13 @@ describe("HTTP board UI server", () => {
         column.tasks.map((task) => [task.title, task.projectId, task.projectName]),
       ),
     ).toEqual([
-      ["Root task", ".", "Root"],
-      ["Site task", "site", "Site"],
+      ["Root task", "root", "Root Board"],
+      ["Site task", "site", "Site Board"],
     ]);
   });
 
-  test("reports validation, missing projects and path escapes", async () => {
-    const { server } = await makeServer();
+  test("reports validation, unknown projects and malformed requests", async () => {
+    const { base, server } = await makeServer();
 
     const badTask = await request<{ error: string }>(server, "/api/tasks", {
       method: "POST",
@@ -229,96 +299,75 @@ describe("HTTP board UI server", () => {
     );
     expect(missingProject.status).toBe(404);
 
-    const escape = await request<{ error: string }>(server, "/api/projects", {
-      method: "POST",
-      body: { name: "Escape", directory: "../outside" },
-    });
-    expect(escape.status).toBe(400);
-    expect(escape.data.error).toContain("inside the workspace");
+    const relative = await request<{ error: string }>(
+      server,
+      "/api/projects/add",
+      { method: "POST", body: { directory: "relative/folder" } },
+    );
+    expect(relative.status).toBe(400);
+    expect(relative.data.error).toContain("absolute");
 
-    const malformed = await fetch(`${server.url}/api/projects`, {
+    const noDirectory = await request<{ error: string }>(
+      server,
+      "/api/projects/add",
+      { method: "POST", body: {} },
+    );
+    expect(noDirectory.status).toBe(400);
+
+    const missingRemove = await request<{ error: string }>(
+      server,
+      "/api/projects/remove",
+      { method: "POST", body: { project: "nope" } },
+    );
+    expect(missingRemove.status).toBe(404);
+
+    const created = await addProject(server, join(base, "kept"));
+    expect(created.status).toBe(201);
+    const noProject = await request<{ error: string }>(
+      server,
+      "/api/projects/remove",
+      { method: "POST", body: {} },
+    );
+    expect(noProject.status).toBe(400);
+
+    const malformed = await fetch(`${server.url}/api/projects/add`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "{",
     });
     expect(malformed.status).toBe(400);
+
+    expect((await fetch(`${server.url}/api/workspace`)).status).toBe(404);
   });
 
-  test("switches the workspace folder", async () => {
-    const first = await tempDir();
-    const second = await tempDir();
-    dirs.push(first, second);
-    const server = await startBoardServer({ root: first, port: 0 });
-    servers.push(server);
-
-    const before = await request<{ root: string; configured: boolean }>(
-      server,
-      "/api/workspace",
-    );
-    expect(before.data).toEqual({ root: first, configured: true });
-
-    const switched = await request<{ root: string; projects: ProjectInfo[] }>(
-      server,
-      "/api/workspace",
-      { method: "POST", body: { root: second } },
-    );
-    expect(switched.status).toBe(200);
-    expect(switched.data.root).toBe(second);
-    expect(switched.data.projects).toEqual([]);
-
-    const missing = await request<{ error: string }>(server, "/api/workspace", {
-      method: "POST",
-      body: { root: join(second, "nope") },
-    });
-    expect(missing.status).toBe(400);
-  });
-
-  test("starts unconfigured and remembers a chosen workspace", async () => {
+  test("migrates an old workspace file once", async () => {
     const base = await tempDir();
-    const workspace = await tempDir();
-    dirs.push(base, workspace);
-    const file = join(base, "workspace.json");
-    const server = await startBoardServer({ port: 0, workspaceFile: file });
+    dirs.push(base);
+    const root = join(base, "legacy");
+    await mkdir(root, { recursive: true });
+    await new BoardStore(root).init("Legacy Board");
+    const nested = join(root, "nested");
+    await mkdir(nested, { recursive: true });
+    await new BoardStore(nested).init("Nested Board");
+    const workspaceFile = join(base, "workspace.json");
+    await writeFile(workspaceFile, JSON.stringify({ root }), "utf8");
+    const projectsFile = join(base, "projects.json");
+
+    const server = await startBoardServer({ projectsFile, workspaceFile, port: 0 });
     servers.push(server);
 
-    const empty = await request<{ root: null; configured: boolean }>(
-      server,
-      "/api/workspace",
-    );
-    expect(empty.data).toEqual({ root: null, configured: false });
-    expect((await request(server, "/api/projects")).data).toEqual({
-      root: null,
-      projects: [],
-    });
-
-    const chosen = await request<{ root: string }>(server, "/api/workspace", {
-      method: "POST",
-      body: { root: workspace },
-    });
-    expect(chosen.status).toBe(200);
-    expect(JSON.parse(await Bun.file(file).text()).root).toBe(workspace);
-
-    server.stop();
-    servers.splice(servers.indexOf(server), 1);
-    const restarted = await startBoardServer({ port: 0, workspaceFile: file });
-    servers.push(restarted);
-    expect(
-      (await request<{ root: string; configured: boolean }>(restarted, "/api/workspace"))
-        .data,
-    ).toEqual({ root: workspace, configured: true });
+    const list = await request<{ projects: ProjectInfo[] }>(server, "/api/projects");
+    expect(list.data.projects.map((project) => project.id)).toEqual([
+      "legacy",
+      "nested",
+    ]);
+    expect(await Bun.file(workspaceFile).exists()).toBe(false);
+    expect(JSON.parse(await Bun.file(projectsFile).text()).projects).toHaveLength(2);
   });
 
   test("accepts the page token and answers CORS preflights", async () => {
-    const root = await tempDir();
-    dirs.push(root);
     const token = "test-token-123";
-    const server = await startBoardServer({
-      root,
-      port: 0,
-      token,
-      version: "9.9.9",
-    });
-    servers.push(server);
+    const { server } = await makeServer({ token, version: "9.9.9" });
 
     expect((await fetch(`${server.url}/api/projects`)).status).toBe(401);
     const page = await fetch(server.url);
@@ -348,11 +397,8 @@ describe("HTTP board UI server", () => {
   });
 
   test("allows the sandboxed page origin and rejects other origins", async () => {
-    const root = await tempDir();
-    dirs.push(root);
     const token = "test-token-456";
-    const server = await startBoardServer({ root, port: 0, token });
-    servers.push(server);
+    const { server } = await makeServer({ token });
 
     const preflight = await fetch(`${server.url}/api/projects`, {
       method: "OPTIONS",
@@ -382,7 +428,7 @@ describe("HTTP board UI server", () => {
 
   test("answers preflights on a server without a page token", async () => {
     const { server } = await makeServer();
-    const preflight = await fetch(`${server.url}/api/tasks/TASK-1?project=.`, {
+    const preflight = await fetch(`${server.url}/api/tasks/TASK-1`, {
       method: "OPTIONS",
       headers: {
         origin: "null",

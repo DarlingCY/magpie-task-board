@@ -77,9 +77,11 @@ var package_default = {
 
 // src/server/app.ts
 import { timingSafeEqual } from "node:crypto";
-import { mkdir as mkdir3, readFile as readFile3, stat as stat3, writeFile as writeFile2 } from "node:fs/promises";
+import { readFile as readFile3 } from "node:fs/promises";
 import { createServer } from "node:http";
-import { dirname as dirname2, resolve as resolve3 } from "node:path";
+
+// src/core/service.ts
+import { stat as stat3 } from "node:fs/promises";
 
 // src/core/store.ts
 import { setTimeout as sleep } from "node:timers/promises";
@@ -144,10 +146,6 @@ function commentIdFor(taskId, index, createdAt, body) {
 ${index}
 ${createdAt}
 ${body}`)}`;
-}
-function slugify(value) {
-  const slug = value.normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").toLowerCase();
-  return slug || "project";
 }
 function normalizeStatusHeading(heading) {
   const key = heading.trim().toLowerCase().replace(/[^a-z]/g, "");
@@ -731,8 +729,11 @@ function isExists(error) {
 }
 
 // src/core/projects.ts
-import { mkdir as mkdir2, readdir, readFile as readFile2, stat as stat2 } from "node:fs/promises";
-import { basename as basename2, dirname, isAbsolute, join as join2, relative, resolve as resolve2, sep } from "node:path";
+import { mkdir as mkdir2, readdir, readFile as readFile2, rename as rename2, rm as rm2, stat as stat2, writeFile as writeFile2 } from "node:fs/promises";
+import { basename as basename2, dirname, isAbsolute, join as join2, resolve as resolve2 } from "node:path";
+var MAX_PARSE_BYTES = 4 * 1024 * 1024;
+var MAX_MIGRATED_PROJECTS = 200;
+var MIGRATION_DEPTH = 2;
 var SKIP_DIRS = {
   node_modules: true,
   ".git": true,
@@ -747,142 +748,289 @@ var SKIP_DIRS = {
   ".turbo": true,
   ".cache": true
 };
-var MAX_DEPTH = 2;
-var MAX_PROJECTS = 200;
-var MAX_PARSE_BYTES = 4 * 1024 * 1024;
-function toProjectId(root, directory) {
-  const rel = relative(root, directory);
-  return rel ? rel.split(sep).join("/") : ".";
-}
-function isInside(root, target) {
-  const normalizedRoot = resolve2(root);
-  const normalizedTarget = resolve2(target);
-  if (normalizedTarget === normalizedRoot)
-    return true;
-  const caseFold = process.platform === "win32" ? (value) => value.toLowerCase() : (value) => value;
-  return caseFold(normalizedTarget).startsWith(`${caseFold(normalizedRoot)}${sep}`);
+function projectSlug(directory) {
+  const id = basename2(directory).normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return id || "project";
 }
 
-class TaskBoardWorkspace {
-  root;
-  constructor(root) {
-    this.root = resolve2(root);
+class ProjectRegistry {
+  file;
+  #entries;
+  #loaded = false;
+  #loading = null;
+  constructor(options = {}) {
+    this.file = options.file ? resolve2(options.file) : null;
+    this.#entries = [];
+    for (const seed of options.projects ?? []) {
+      const directory = resolve2(seed.directory);
+      this.#entries.push({
+        id: uniqueId(projectSlug(directory), this.#entries),
+        directory
+      });
+    }
   }
-  async listProjects() {
-    const found = [];
-    const visit = async (directory, depth) => {
-      if (found.length >= MAX_PROJECTS)
-        return;
-      const boardPath = join2(directory, BOARD_FILE_NAME);
-      if (await fileExists(boardPath)) {
-        found.push(await describeProject(this.root, directory, boardPath));
-      }
-      if (depth >= MAX_DEPTH || found.length >= MAX_PROJECTS)
-        return;
-      let entries;
-      try {
-        entries = await readdir(directory, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      entries.sort((a, b) => a.name.localeCompare(b.name));
-      for (const entry of entries) {
-        if (!entry.isDirectory())
-          continue;
-        if (entry.name.startsWith(".") || SKIP_DIRS[entry.name.toLowerCase()]) {
-          continue;
-        }
-        await visit(join2(directory, entry.name), depth + 1);
-        if (found.length >= MAX_PROJECTS)
-          return;
-      }
+  async list() {
+    await this.#ensureLoaded();
+    const projects = [];
+    for (const entry of this.#entries) {
+      projects.push(await describeProject(entry));
+    }
+    return projects;
+  }
+  async add(directory, name) {
+    await this.#ensureLoaded();
+    const value = directory.trim();
+    if (!value)
+      throw new BoardError("invalid", "Project folder is required.");
+    if (!isAbsolute(value)) {
+      throw new BoardError("invalid", "Project folder must be an absolute path.");
+    }
+    const target = resolve2(value);
+    const existing = this.#byDirectory(target);
+    const store = new BoardStore(existing?.directory ?? target);
+    if (!await store.exists()) {
+      await store.init(name?.trim() || basename2(store.directory));
+    }
+    if (existing)
+      return describeProject(existing);
+    const entry = {
+      id: uniqueId(projectSlug(target), this.#entries),
+      directory: target
     };
-    await visit(this.root, 0);
-    return found.sort((a, b) => a.id === "." ? -1 : b.id === "." ? 1 : a.name.localeCompare(b.name));
+    this.#entries.push(entry);
+    await this.#save();
+    return describeProject(entry);
   }
-  async createProject(name, directory) {
-    const title = name.trim();
-    if (!title)
-      throw new BoardError("invalid", "Project name is required.");
-    const relativeDir = (directory?.trim() || slugify(title)).replace(/\\/g, "/");
-    const target = resolve2(this.root, relativeDir);
-    if (!isInside(this.root, target)) {
-      throw new BoardError("invalid", "Project directory must stay inside the workspace.");
-    }
-    const store = new BoardStore(target);
-    if (await store.exists()) {
-      throw new BoardError("already_exists", `${BOARD_FILE_NAME} already exists in ${target}.`);
-    }
-    await mkdir2(target, { recursive: true });
-    const board = await store.init(title);
-    return projectInfoFromBoard(this.root, target, store.filePath, board, true);
+  async remove(reference) {
+    await this.#ensureLoaded();
+    const entry = await this.resolve(reference);
+    this.#entries = this.#entries.filter((item) => item !== entry);
+    await this.#save();
   }
-  resolveReference(reference) {
-    const cleaned = reference.trim() || ".";
-    let candidate;
-    if (cleaned === ".") {
-      candidate = this.root;
-    } else if (isAbsolute(cleaned)) {
-      candidate = resolve2(cleaned);
-    } else {
-      candidate = resolve2(this.root, cleaned);
+  async resolve(reference) {
+    await this.#ensureLoaded();
+    const value = reference.trim();
+    if (!value)
+      throw new BoardError("invalid", "Project is required.");
+    const byId = this.#entries.find((entry) => entry.id === value) ?? this.#entries.find((entry) => entry.id.toLowerCase() === value.toLowerCase());
+    if (byId)
+      return byId;
+    if (isAbsolute(value) || basename2(value) === BOARD_FILE_NAME) {
+      const target = basename2(value) === BOARD_FILE_NAME ? dirname(value) : resolve2(value);
+      const byPath = this.#byDirectory(target);
+      if (byPath)
+        return byPath;
+      throw new BoardError("not_found", `Unknown project folder: ${value}`);
     }
-    if (basename2(candidate) === BOARD_FILE_NAME)
-      candidate = dirname(candidate);
-    if (!isInside(this.root, candidate)) {
-      throw new BoardError("invalid", `Project path escapes the workspace: ${reference}`);
+    for (const entry of this.#entries) {
+      if ((await projectTitle(entry)).toLowerCase() === value.toLowerCase()) {
+        return entry;
+      }
     }
-    return { id: toProjectId(this.root, candidate), directory: candidate };
+    throw new BoardError("not_found", `Unknown project: ${value}`);
   }
-  storeFor(reference) {
-    return new BoardStore(this.resolveReference(reference).directory);
+  async defaultEntry() {
+    await this.#ensureLoaded();
+    if (this.#entries.length === 1)
+      return this.#entries[0];
+    if (this.#entries.length === 0) {
+      throw new BoardError("invalid", "No project is registered. Add a project folder first.");
+    }
+    throw new BoardError("invalid", "Project is required. Pass a project id or register a default project.");
   }
-  async projectInfo(reference, board) {
-    const { id, directory } = this.resolveReference(reference);
-    const store = new BoardStore(directory);
-    const exists = await store.exists();
-    const loaded = board ?? (exists ? await store.read() : null);
-    let updatedAt = null;
+  #byDirectory(directory) {
+    const key = pathKey(directory);
+    return this.#entries.find((entry) => pathKey(entry.directory) === key);
+  }
+  async#ensureLoaded() {
+    if (this.#loaded)
+      return;
+    if (!this.#loading) {
+      this.#loading = this.#load().then(() => {
+        this.#loaded = true;
+      }, (error) => {
+        this.#loading = null;
+        throw error;
+      });
+    }
+    await this.#loading;
+  }
+  async#load() {
+    if (!this.file)
+      return;
+    let raw;
     try {
-      updatedAt = (await stat2(store.filePath)).mtime.toISOString();
-    } catch {
-      updatedAt = null;
+      raw = await readFile2(this.file, "utf8");
+    } catch (error) {
+      if (error?.code === "ENOENT")
+        return;
+      throw new BoardError("io", `Cannot read ${this.file}: ${error.message}`);
     }
-    return projectInfoFromBoard(this.root, directory, store.filePath, loaded, exists, updatedAt);
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new BoardError("invalid", `${this.file} is not valid JSON.`);
+    }
+    const list = parsed && typeof parsed === "object" && !Array.isArray(parsed) && "projects" in parsed ? parsed.projects : undefined;
+    if (!Array.isArray(list)) {
+      throw new BoardError("invalid", `${this.file} has no projects array.`);
+    }
+    this.#entries = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object")
+        continue;
+      const record = item;
+      const directory = typeof record.directory === "string" ? record.directory.trim() : "";
+      if (!directory)
+        continue;
+      const resolved = isAbsolute(directory) ? resolve2(directory) : resolve2(dirname(this.file), directory);
+      const id = typeof record.id === "string" && record.id.trim() ? record.id.trim() : projectSlug(resolved);
+      this.#entries.push({
+        id: uniqueId(id, this.#entries),
+        directory: resolved
+      });
+    }
+  }
+  async#save() {
+    if (!this.file)
+      return;
+    await mkdir2(dirname(this.file), { recursive: true });
+    const body = `${JSON.stringify({
+      projects: this.#entries.map(({ id, directory }) => ({ id, directory }))
+    }, null, 2)}
+`;
+    await writeFileAtomic(this.file, body);
   }
 }
-function projectInfoFromBoard(root, directory, boardPath, board, exists, updatedAt = null) {
-  const fallbackName = basename2(directory) || "Workspace";
+async function migrateWorkspace(options) {
+  const { workspaceFile, projectsFile } = options;
+  if (!workspaceFile || !projectsFile)
+    return false;
+  if (await fileExists(projectsFile))
+    return false;
+  let root = null;
+  try {
+    const parsed = JSON.parse(await readFile2(workspaceFile, "utf8"));
+    const value = parsed && typeof parsed === "object" && !Array.isArray(parsed) && "root" in parsed ? parsed.root : undefined;
+    if (typeof value === "string" && value.trim())
+      root = resolve2(value.trim());
+  } catch {
+    return false;
+  }
+  if (!root)
+    return false;
+  const directories = await discoverBoards(root);
+  const entries = [];
+  for (const directory of directories) {
+    entries.push({
+      id: uniqueId(projectSlug(directory), entries),
+      directory
+    });
+  }
+  await mkdir2(dirname(resolve2(projectsFile)), { recursive: true });
+  await writeFileAtomic(resolve2(projectsFile), `${JSON.stringify({ projects: entries.map(({ id, directory }) => ({ id, directory })) }, null, 2)}
+`);
+  await rm2(workspaceFile, { force: true }).catch(() => {});
+  return true;
+}
+async function discoverBoards(root) {
+  const found = [];
+  const visit = async (directory, depth) => {
+    if (found.length >= MAX_MIGRATED_PROJECTS)
+      return;
+    if (await fileExists(join2(directory, BOARD_FILE_NAME))) {
+      found.push(directory);
+    }
+    if (depth >= MIGRATION_DEPTH || found.length >= MAX_MIGRATED_PROJECTS)
+      return;
+    let entries;
+    try {
+      entries = await readdir(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (!entry.isDirectory())
+        continue;
+      if (entry.name.startsWith(".") || SKIP_DIRS[entry.name.toLowerCase()])
+        continue;
+      await visit(join2(directory, entry.name), depth + 1);
+      if (found.length >= MAX_MIGRATED_PROJECTS)
+        return;
+    }
+  };
+  await visit(resolve2(root), 0);
+  return found;
+}
+function projectInfoFromBoard(id, directory, boardPath, board, exists, updatedAt = null) {
   return {
-    id: toProjectId(root, directory),
-    name: board?.title || fallbackName,
+    id,
+    name: board?.title || basename2(directory) || "Task Board",
     directory,
     boardPath,
     updatedAt: exists ? updatedAt : null,
     counts: board ? countTasks(board.tasks) : emptyCounts()
   };
 }
-async function describeProject(root, directory, boardPath) {
+async function describeProject(entry) {
+  const store = new BoardStore(entry.directory);
   let title = null;
   let board = null;
   let updatedAt = null;
   try {
-    const info = await stat2(boardPath);
+    const info = await stat2(store.filePath);
     updatedAt = info.mtime.toISOString();
     if (info.size <= MAX_PARSE_BYTES) {
-      const source = await readFile2(boardPath, "utf8");
+      const source = await readFile2(store.filePath, "utf8");
       board = parseBoard(source);
       title = parseBoardTitle(source);
     }
   } catch {}
   return {
-    id: toProjectId(root, directory),
-    name: (title ?? board?.title ?? basename2(directory)) || "Workspace",
-    directory,
-    boardPath,
+    id: entry.id,
+    name: (title ?? board?.title ?? basename2(entry.directory)) || "Task Board",
+    directory: entry.directory,
+    boardPath: store.filePath,
     updatedAt,
     counts: board ? countTasks(board.tasks) : emptyCounts()
   };
+}
+async function projectTitle(entry) {
+  try {
+    const info = await stat2(join2(entry.directory, BOARD_FILE_NAME));
+    if (info.size <= MAX_PARSE_BYTES) {
+      const title = parseBoardTitle(await readFile2(join2(entry.directory, BOARD_FILE_NAME), "utf8"));
+      if (title)
+        return title;
+    }
+  } catch {}
+  return basename2(entry.directory) || "Task Board";
+}
+function uniqueId(base, entries) {
+  const taken = new Set(entries.map((entry) => entry.id));
+  if (!taken.has(base))
+    return base;
+  for (let suffix = 2;; suffix += 1) {
+    const candidate = `${base}-${suffix}`;
+    if (!taken.has(candidate))
+      return candidate;
+  }
+}
+function pathKey(path) {
+  const normalized = resolve2(path);
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+async function writeFileAtomic(file, body) {
+  const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+  await writeFile2(temp, body, "utf8");
+  try {
+    await rename2(temp, file);
+  } catch (error) {
+    await rm2(temp, { force: true }).catch(() => {});
+    throw new BoardError("io", `Cannot write ${file}: ${error.message}`);
+  }
 }
 async function fileExists(path) {
   try {
@@ -894,36 +1042,42 @@ async function fileExists(path) {
 
 // src/core/service.ts
 class TaskBoardService {
-  workspace;
+  projects;
   #defaultProject;
   #now;
-  constructor(options) {
-    const normalized = typeof options === "string" ? { root: options } : options;
-    this.workspace = new TaskBoardWorkspace(normalized.root);
-    this.#defaultProject = normalized.defaultProject;
-    this.#now = normalized.now;
-  }
-  get root() {
-    return this.workspace.root;
+  constructor(options = {}) {
+    this.projects = new ProjectRegistry({
+      file: options.projectsFile,
+      projects: options.projects
+    });
+    this.#defaultProject = options.defaultProject;
+    this.#now = options.now;
   }
   listProjects() {
-    return this.workspace.listProjects();
+    return this.projects.list();
+  }
+  addProject(directory, name) {
+    return this.projects.add(directory, name);
+  }
+  async removeProject(reference) {
+    await this.projects.remove(reference);
   }
   async resolve(project) {
-    const reference = project?.trim() || this.#defaultProject?.trim() || ".";
-    const { id, directory } = this.workspace.resolveReference(reference);
-    const store = new BoardStore(directory, this.#now ? { now: this.#now } : {});
-    return { id, directory, store, exists: await store.exists() };
+    const reference = project?.trim();
+    const entry = reference ? await this.projects.resolve(reference) : await this.#defaultEntry();
+    const store = new BoardStore(entry.directory, this.#now ? { now: this.#now } : {});
+    return {
+      id: entry.id,
+      directory: entry.directory,
+      store,
+      exists: await store.exists()
+    };
   }
   async getBoard(project) {
     const resolved = await this.resolve(project);
     const { board, exists } = await resolved.store.readState();
-    if (!exists && resolved.id !== ".") {
-      throw new BoardError("not_found", `No TaskBoard.md for project "${resolved.id}".`);
-    }
-    const info = await this.workspace.projectInfo(resolved.id, board);
     return {
-      project: info,
+      project: await this.#projectInfo(resolved, board),
       title: board.title,
       boardPath: resolved.store.filePath,
       exists,
@@ -957,14 +1111,8 @@ class TaskBoardService {
     }
     return { title: "所有任务", exists, columns };
   }
-  createProject(name, directory) {
-    return this.workspace.createProject(name, directory);
-  }
   async createTask(project, input) {
     const resolved = await this.resolve(project);
-    if (!resolved.exists && resolved.id !== ".") {
-      throw new BoardError("not_found", `No TaskBoard.md for project "${resolved.id}". Create the project first.`);
-    }
     return resolved.store.createTask(input);
   }
   async updateTask(project, taskId, patch) {
@@ -981,6 +1129,21 @@ class TaskBoardService {
   }
   async deleteComment(project, taskId, commentId) {
     return (await this.#existingStore(project)).deleteComment(taskId, commentId);
+  }
+  async#defaultEntry() {
+    const configured = this.#defaultProject?.trim();
+    if (configured)
+      return this.projects.resolve(configured);
+    return this.projects.defaultEntry();
+  }
+  async#projectInfo(resolved, board) {
+    let updatedAt = null;
+    try {
+      updatedAt = (await stat3(resolved.store.filePath)).mtime.toISOString();
+    } catch {
+      updatedAt = null;
+    }
+    return projectInfoFromBoard(resolved.id, resolved.directory, resolved.store.filePath, board, resolved.exists, updatedAt);
   }
   async#existingStore(project) {
     const resolved = await this.resolve(project);
@@ -1066,7 +1229,7 @@ function isRecord(value) {
 // src/mcp/tools.ts
 var PROJECT_SCHEMA = {
   type: "string",
-  description: "Project id from list_projects, a directory, or a TaskBoard.md path. Defaults to the server's project (the workspace root)."
+  description: "Project id from list_projects, its name, or its registered folder path. Defaults to the server's project."
 };
 function textArg(args, key, label = key) {
   const value = args[key];
@@ -1088,11 +1251,10 @@ function createTools(service) {
     {
       name: "list_projects",
       title: "List projects",
-      description: "List task board projects under the workspace root (each has a TaskBoard.md).",
+      description: "List the registered task board projects (each has a TaskBoard.md).",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, openWorldHint: false },
       handler: async () => ({
-        root: service.root,
         projects: await service.listProjects()
       })
     },
@@ -1110,22 +1272,25 @@ function createTools(service) {
     },
     {
       name: "create_project",
-      title: "Create a project",
-      description: "Create a project folder with an empty TaskBoard.md under the workspace root.",
+      title: "Register a project",
+      description: "Register a folder as a project. Creates the folder and its TaskBoard.md when missing; registering an existing project is a no-op.",
       inputSchema: {
         type: "object",
         properties: {
-          name: { type: "string", description: "Display name for the board." },
           directory: {
             type: "string",
-            description: "Optional folder relative to the workspace root (defaults to a slug of the name)."
+            description: "Absolute folder path that holds the project's TaskBoard.md."
+          },
+          name: {
+            type: "string",
+            description: "Board title, used when TaskBoard.md has to be created (defaults to the folder name)."
           }
         },
-        required: ["name"],
+        required: ["directory"],
         additionalProperties: false
       },
       annotations: { destructiveHint: false, openWorldHint: false },
-      handler: async (args) => service.createProject(textArg(args, "name"), typeof args.directory === "string" ? args.directory : undefined)
+      handler: async (args) => service.addProject(textArg(args, "directory"), typeof args.name === "string" && args.name.trim() ? args.name : undefined)
     },
     {
       name: "create_task",
@@ -1373,11 +1538,7 @@ class McpProtocol {
 
 // src/mcp/server.ts
 function createMcpHandler(options) {
-  const service = new TaskBoardService({
-    root: options.root,
-    defaultProject: options.defaultProject
-  });
-  const protocol = new McpProtocol(createTools(service));
+  const protocol = new McpProtocol(createTools(options.service));
   return (message) => protocol.handle(message);
 }
 
@@ -1393,19 +1554,7 @@ function rpcError(id, code, message) {
   });
 }
 function createMcpHttpHandler(options) {
-  let cache = null;
-  const handlerFor = (root) => {
-    if (!cache || cache.root !== root) {
-      cache = {
-        root,
-        handle: createMcpHandler({
-          root,
-          defaultProject: options.defaultProject
-        })
-      };
-    }
-    return cache.handle;
-  };
+  const handle = createMcpHandler({ service: options.service });
   return async (request) => {
     if (request.method !== "POST") {
       return new Response("Method not allowed", {
@@ -1425,12 +1574,6 @@ function createMcpHttpHandler(options) {
     }
     const batch = Array.isArray(message);
     const messages = Array.isArray(message) ? message : [message];
-    const callsTools = messages.some((item) => isRecord(item) && item.method === "tools/call");
-    const root = options.root();
-    if (callsTools && !root) {
-      return rpcError(null, -32000, "请先选择工作区。");
-    }
-    const handle = handlerFor(root ?? process.cwd());
     const responses = [];
     for (const item of messages) {
       const response = await handle(item);
@@ -1463,36 +1606,18 @@ var SECURITY_HEADERS = {
 var SESSION_COOKIE = "tb_session";
 var TOKEN_HEADER = "x-taskboard-token";
 async function startBoardServer(options) {
+  await migrateWorkspace({
+    workspaceFile: options.workspaceFile,
+    projectsFile: options.projectsFile
+  });
   const assets = await loadAssets(options.version ?? "", options.token ?? "");
-  const saved = options.root ? null : await readSavedRoot(options.workspaceFile);
-  const state = { root: options.root ? resolve3(options.root) : saved };
-  let service = state.root ? new TaskBoardService({
-    root: state.root,
-    defaultProject: options.defaultProject
-  }) : null;
-  const boards = {
-    root: () => state.root,
-    service: () => {
-      if (!service) {
-        throw new BoardError("invalid", "Choose a workspace folder first.");
-      }
-      return service;
-    },
-    async setRoot(next) {
-      state.root = next;
-      service = new TaskBoardService({
-        root: next,
-        defaultProject: options.defaultProject
-      });
-      await saveWorkspace(options.workspaceFile, next);
-      return service;
-    }
-  };
-  let actualPort = 0;
-  const mcpHttp = createMcpHttpHandler({
-    root: () => boards.root(),
+  const service = new TaskBoardService({
+    projectsFile: options.projectsFile,
+    projects: options.projects,
     defaultProject: options.defaultProject
   });
+  let actualPort = 0;
+  const mcpHttp = createMcpHttpHandler({ service });
   const loopbackHost = (host) => host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}` || host === `[::1]:${actualPort}`;
   const guard = (request, url) => {
     const host = request.headers.get("host");
@@ -1523,7 +1648,7 @@ async function startBoardServer(options) {
     if (denial)
       return withCors(denial, origin);
     try {
-      const response = url.pathname.startsWith("/api/") ? await handleApi(request, url, boards) : serveAsset(request, url, assets);
+      const response = url.pathname.startsWith("/api/") ? await handleApi(request, url, service) : serveAsset(request, url, assets);
       if (options.token && (url.pathname === "/" || url.pathname === "/index.html")) {
         response.headers.append("set-cookie", `${SESSION_COOKIE}=${options.token}; HttpOnly; SameSite=Strict; Path=/`);
       }
@@ -1596,24 +1721,6 @@ function safeEqual(left, right) {
 function hasSession(request, token) {
   const cookie = request.headers.get("cookie") ?? "";
   return cookie.split(";").some((part) => part.trim() === `${SESSION_COOKIE}=${token}`);
-}
-async function readSavedRoot(file) {
-  if (!file)
-    return null;
-  try {
-    const parsed = JSON.parse(await readFile3(file, "utf8"));
-    const value = isRecord(parsed) ? parsed.root : undefined;
-    return typeof value === "string" && value.trim() ? resolve3(value.trim()) : null;
-  } catch {
-    return null;
-  }
-}
-async function saveWorkspace(file, root) {
-  if (!file)
-    return;
-  await mkdir3(dirname2(file), { recursive: true });
-  await writeFile2(file, `${JSON.stringify({ root }, null, 2)}
-`, "utf8");
 }
 async function respond(incoming, outgoing, handler) {
   try {
@@ -1704,7 +1811,7 @@ function serveAsset(request, url, assets) {
     }
   });
 }
-async function handleApi(request, url, boards) {
+async function handleApi(request, url, service) {
   let segments;
   try {
     segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -1713,60 +1820,40 @@ async function handleApi(request, url, boards) {
   }
   const project = url.searchParams.get("project")?.trim() || undefined;
   const method = request.method;
-  if (segments[1] === "workspace") {
-    if (method === "GET") {
-      const root = boards.root();
-      return json({ root, configured: root !== null });
-    }
-    if (method === "POST") {
-      const body = await readJsonBody(request);
-      const value = typeof body.root === "string" ? body.root.trim() : "";
-      if (!value) {
-        throw new BoardError("invalid", "Workspace folder is required.");
-      }
-      const target = resolve3(value);
-      const info = await stat3(target).catch(() => null);
-      if (!info?.isDirectory()) {
-        throw new BoardError("invalid", `Not a folder: ${target}`);
-      }
-      const service = await boards.setRoot(target);
-      return json({
-        root: target,
-        configured: true,
-        projects: await service.listProjects()
-      });
-    }
-    return methodNotAllowed();
-  }
-  if (segments[1] === "health" && method === "GET") {
-    return json({ ok: true, root: boards.root() });
+  if (segments[1] === "health" && segments.length === 2 && method === "GET") {
+    return json({ ok: true });
   }
   if (segments[1] === "projects") {
-    if (method === "GET") {
-      const root = boards.root();
-      if (!root)
-        return json({ root: null, projects: [] });
-      return json({ root, projects: await boards.service().listProjects() });
+    if (segments.length === 2 && method === "GET") {
+      return json({ projects: await service.listProjects() });
     }
-    if (method === "POST") {
+    if (segments[2] === "add" && segments.length === 3 && method === "POST") {
       const body = await readJsonBody(request);
-      const name = body.name;
-      if (typeof name !== "string" || !name.trim()) {
-        throw new BoardError("invalid", "Project name is required.");
+      const directory = typeof body.directory === "string" ? body.directory.trim() : "";
+      if (!directory) {
+        throw new BoardError("invalid", "Project folder is required.");
       }
-      const directory = typeof body.directory === "string" ? body.directory : undefined;
-      return json(await boards.service().createProject(name, directory), 201);
+      const name = typeof body.name === "string" && body.name.trim() ? body.name : undefined;
+      return json({ project: await service.addProject(directory, name) }, 201);
+    }
+    if (segments[2] === "remove" && segments.length === 3 && method === "POST") {
+      const body = await readJsonBody(request);
+      const reference = typeof body.project === "string" ? body.project.trim() : "";
+      if (!reference) {
+        throw new BoardError("invalid", "project is required.");
+      }
+      await service.removeProject(reference);
+      return json({ removed: true });
     }
     return methodNotAllowed();
   }
   if (segments[1] === "board" && segments.length === 2 && method === "GET") {
     if (url.searchParams.get("all") === "1") {
-      return json(await boards.service().getAllTasksBoard());
+      return json(await service.getAllTasksBoard());
     }
-    return json(await boards.service().getBoard(project));
+    return json(await service.getBoard(project));
   }
   if (segments[1] === "tasks") {
-    const service = boards.service();
     if (segments.length === 2 && method === "POST") {
       const input = readNewTaskInput(await readJsonBody(request));
       return json(await service.createTask(project, input), 201);

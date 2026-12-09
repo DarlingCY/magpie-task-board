@@ -1,9 +1,10 @@
 # Magpie Task Board
 
-A local-first task board for project folders. Tasks live in a plain
-`TaskBoard.md` beside the code, a browser UI gives you To Do / In Progress /
-Done columns with comments, and an MCP server lets Magpie or any other MCP
-client read and update the same file.
+A local-first task board for project folders. A project is a folder you
+register with the plugin; its tasks live in a plain `TaskBoard.md` beside the
+code. A browser UI gives you To Do / In Progress / Done columns with comments,
+and an MCP server lets Magpie or any other MCP client read and update the same
+file.
 
 The repository ships two Magpie integrations that share the same `TaskBoard.md`
 files: a **sidebar page** (a provider plugin that starts a local service) and a
@@ -12,11 +13,13 @@ no install-time hook, so each install is one command; both are covered below.
 
 ## What you get
 
-- **`TaskBoard.md` as the only store.** One board per project, discovered under
-  a workspace root (root plus two folders deep).
+- **`TaskBoard.md` as the only store.** One board per project folder. The
+  plugin keeps an explicit registry of project folders in `projects.json`:
+  add a project by its absolute folder path, and removing one only unregisters
+  it — the board file is never deleted.
 - **A task board page in Magpie's sidebar** (Plugins → Task Board), with a
-  left rail (project list), a workspace picker, To Do / In Progress / Done
-  columns, drag and drop, priorities, descriptions, and comments.
+  left rail (project list), To Do / In Progress / Done columns, drag and drop,
+  priorities, descriptions, and comments.
 - **An all-tasks board.** The page opens on 所有任务, which merges every
   project's board into one. Cards name their project; a task created there
   asks which project it belongs to, and choosing a project narrows the board.
@@ -26,8 +29,9 @@ no install-time hook, so each install is one command; both are covered below.
   思源黑体 (Noto Sans SC) for Chinese, both bundled under the SIL OFL.
 - **A standalone web board** at `http://127.0.0.1:8787` for use outside Magpie.
 - **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with nine tools:
-  list/read/create projects, list/read/create/update/move/delete tasks, and
-  add/delete comments. A stdio entry remains for command-only clients.
+  list and register projects, read a board, list/create/update/move/delete
+  tasks, and add/delete comments. A stdio entry remains for command-only
+  clients.
 - **A Library plugin** whose import registers the MCP server in Magpie and
   writes it into the agents you choose.
 - **An agent skill** at `skills/taskboard/SKILL.md` so agents know when and how
@@ -54,10 +58,13 @@ magpie plugin add C:\path\to\magpie-task-board
 ```
 
 The tab **Task Board** (任务看板) appears under Plugins in the sidebar. The
-first time it opens, choose the folder that holds your projects; boards are
-found there and up to two levels below. The choice is kept in Magpie's config
-(`magpie-task-board/workspace.json`) and can be changed from the page's
-**Workspace** button.
+first time it opens the board is empty: use **添加项目** (the + in the project
+rail) and enter the project folder's absolute path. A missing folder is
+created, and a missing `TaskBoard.md` is written there (titled with the name
+you give, or the folder name). Adding a folder that is already registered
+returns the existing project. The registry lives in Magpie's config
+(`magpie-task-board/projects.json`); removing a project from the page
+unregisters the folder only and leaves its `TaskBoard.md` alone.
 
 The plugin starts a small service on `127.0.0.1:3478` and the launcher
 navigates to it. If 3478 is taken, set the plugin's `port` option to another
@@ -115,9 +122,9 @@ not match.
 - **Different Magpie binary:** set `MAGPIE_BIN` to the full path.
 - **Page from GitHub:** `--page-source DarlingCY/magpie-task-board`.
 
-The MCP server starts in the agent's working directory and uses that directory
-as its workspace root, so the board it reads is the project the agent is in.
-Pass `project` to a tool to address another board under that root.
+The MCP server reads the same project registry as the page. Pass `project` to
+a tool to pick a board; without it, the server uses its configured default, or
+the only registered project, and otherwise returns an error asking for one.
 
 ## Why Markdown
 
@@ -142,10 +149,10 @@ development.
 bun install
 bun run build
 
-# Create a board in this folder (optional; the UI can create one too)
+# Create a board in this folder (optional; registering the folder creates one)
 node dist/taskboard.mjs init . --title "My Project"
 
-# Start the board UI at http://127.0.0.1:8787
+# Serve this folder as a single-project board at http://127.0.0.1:8787
 node dist/taskboard.mjs serve .
 ```
 
@@ -153,34 +160,53 @@ During development you can skip the build:
 
 ```sh
 bun run src/cli.ts serve .
-bun run src/cli.ts mcp --root .
+bun run src/cli.ts mcp .
 ```
 
-Choose a folder to use as the workspace root. The server discovers boards in
-that folder:
+Projects are folders you register explicitly — there is no discovery:
 
 ```text
-workspace/
-  TaskBoard.md          -> project "."
-  web/TaskBoard.md      -> project "web"
-  web/api/TaskBoard.md  -> project "web/api"
+C:\Users\you\Stock\TaskBoard.md     -> project "stock"
+C:\Users\you\Website\TaskBoard.md   -> project "website"
 ```
 
-Use **New project** in the UI to create another project folder with an empty
-board, or run `taskboard init web --title "Website"`.
+The registry is a small JSON file:
+
+```json
+{"projects":[
+  {"id":"stock","directory":"C:\\Users\\you\\Stock"},
+  {"id":"website","directory":"C:\\Users\\you\\Website"}
+]}
+```
+
+The `id` is a unique slug of the folder basename (lowercase letters, digits,
+and dashes; `-2`, `-3`, … on collisions, stable once registered). The board
+title and task counts are read from `TaskBoard.md` at request time, falling
+back to the folder basename.
+
+Use the page's add-project control to register another folder, or run
+`taskboard add-project <dir> --projects-file <projects.json>` (with an optional
+`--name`). `taskboard init` only creates a board file; it does not register the
+folder.
 
 ### Commands
 
 | Command | Description |
 | --- | --- |
-| `taskboard serve [root] [--port 8787] [--host 127.0.0.1] [--open]` | Start the web board |
-| `taskboard mcp [--root <dir>] [--project <id>]` | Run the MCP server on stdio |
-| `taskboard-mcp [--root <dir>] [--project <id>]` | MCP-only entry point (for client configs) |
-| `taskboard init [dir] [--title "Name"]` | Create `TaskBoard.md` if missing |
-| `taskboard list [root] [--json]` | List discovered projects and counts |
+| `taskboard serve [project-dir] [--port 8787] [--host 127.0.0.1] [--project <id>] [--projects-file <file>] [--open]` | Start the web board |
+| `taskboard mcp [project-dir] [--project <id>] [--projects-file <file>]` | Run the MCP server on stdio |
+| `taskboard-mcp [project-dir] [--project <id>] [--projects-file <file>]` | MCP-only entry point (for client configs) |
+| `taskboard init [dir] [--title "Name"]` | Create `TaskBoard.md` if missing; does not register the folder |
+| `taskboard list [project-dir] [--projects-file <file>] [--json]` | List projects and counts |
+| `taskboard add-project <dir> [--name <name>] [--projects-file <file>]` | Register a folder (creates the folder and board if missing) |
+| `taskboard remove-project <project> [--projects-file <file>]` | Unregister by id, name, or folder path; never deletes `TaskBoard.md` |
 
-Environment variables: `TASKBOARD_ROOT` sets the default workspace root and
-`TASKBOARD_PROJECT` sets the default project id for MCP calls (default `.`).
+Environment variables: `TASKBOARD_PROJECTS_FILE` points at the registry file,
+and `TASKBOARD_PROJECT` sets the default project id for MCP calls. Without a
+`--projects-file`, `serve`, `mcp`, and `list` treat the positional folder
+(default: the current directory) as a single in-memory project;
+`add-project` and `remove-project` need the registry file, as a flag or the
+environment variable.
 
 ## MCP server
 
@@ -191,7 +217,7 @@ which it is while Magpie runs the page plugin, or when the standalone board is
 running:
 
 ```sh
-node dist/taskboard.mjs serve /path/to/workspace --port 8787
+node dist/taskboard.mjs serve --projects-file /path/to/projects.json --port 8787
 # MCP at http://127.0.0.1:8787/mcp
 ```
 
@@ -213,21 +239,23 @@ with 202) and replies with JSON. It listens on loopback only and refuses
 requests that carry a browser `Origin`.
 
 The stdio transport remains available for clients that need a command:
-`taskboard-mcp` / `dist/mcp.mjs` with `--root <dir>`. Point `--root` at a
-project folder to work project-locally, or at a workspace folder and pass
-`project` to the tools.
+`taskboard-mcp` / `dist/mcp.mjs` with a project directory or a
+`--projects-file <path>`. A single directory serves that one project; a
+registry file exposes every registered project to the tools.
 
 ### Tools
 
 Every task tool accepts an optional `project` argument: a project id from
-`list_projects`, a directory, or a `TaskBoard.md` path. Without it, the server
-uses `--project`, then the root board (`.`).
+`list_projects`, an exact project name (case-insensitive), a registered
+folder, or a `TaskBoard.md` path. Without it, the server uses `--project`,
+then the only registered project; with several registered projects it returns
+an error asking for one.
 
 | Tool | Purpose |
 | --- | --- |
-| `list_projects` | Discover boards and their task counts |
+| `list_projects` | List projects and their task counts |
 | `get_board` | Read one board grouped into the three columns, including comments |
-| `create_project` | Create a project folder with an empty board |
+| `create_project` | Register a folder (`directory` required, absolute; `name` optional; creates the folder and board if missing) |
 | `create_task` | Add a task (`title`, `description`, `status`, `priority`) |
 | `update_task` | Edit title/description/status/priority |
 | `move_task` | Move to a column, optionally at a zero-based position |
@@ -283,16 +311,17 @@ The UI is served by the same Node process and uses this JSON API:
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/projects` | Workspace root and discovered projects |
-| `POST` | `/api/projects` | `{ name, directory? }` create a project |
-| `GET` | `/api/board?project=<id>` | Board grouped into columns |
+| `GET` | `/api/projects` | Registered projects (empty on a fresh install) |
+| `POST` | `/api/projects/add` | `{ directory, name? }` register a folder |
+| `POST` | `/api/projects/remove` | `{ project }` unregister a folder (keeps `TaskBoard.md`) |
+| `GET` | `/api/board?project=<id>` | Board grouped into columns (`all=1` merges every project) |
 | `POST` | `/api/tasks?project=<id>` | Create a task |
 | `PATCH` | `/api/tasks/:taskId?project=<id>` | Update a task |
 | `DELETE` | `/api/tasks/:taskId?project=<id>` | Delete a task |
 | `POST` | `/api/tasks/:taskId/move?project=<id>` | `{ status, position? }` |
 | `POST` | `/api/tasks/:taskId/comments?project=<id>` | `{ body }` |
 | `DELETE` | `/api/tasks/:taskId/comments/:commentId?project=<id>` | Delete a comment |
-| `GET` | `/api/health` | Liveness and workspace root |
+| `GET` | `/api/health` | Liveness check |
 
 The UI server binds to `127.0.0.1` by default. It is a local single-user tool;
 there is no authentication, so do not expose it to an untrusted network.
@@ -311,7 +340,7 @@ without an install or build step.
 Source layout:
 
 ```text
-src/core/       Task types, Markdown parser/writer, file store, workspace, service
+src/core/       Task types, Markdown parser/writer, file store, project registry, service
 src/mcp/        MCP protocol, tools, stdio transport, MCP-only entry
 src/server/     HTTP API and static board app (public/)
 src/cli.ts      taskboard command

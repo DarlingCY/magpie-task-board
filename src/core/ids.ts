@@ -23,15 +23,6 @@ export function commentIdFor(
   return `c_${hashId(`${taskId}\n${index}\n${createdAt}\n${body}`)}`;
 }
 
-export function slugify(value: string): string {
-  const slug = value
-    .normalize("NFKD")
-    .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-+|-+$/g, "")
-    .toLowerCase();
-  return slug || "project";
-}
-
 export function normalizeStatusHeading(heading: string): TaskStatus | null {
   const key = heading
     .trim()

@@ -1,19 +1,14 @@
 import { isRecord } from "../core/json.ts";
-import { TaskBoardService } from "../core/service.ts";
+import type { TaskBoardService } from "../core/service.ts";
 import { createTools } from "./tools.ts";
 import { McpProtocol, type RpcResponse } from "./protocol.ts";
 
 export interface McpServerOptions {
-  root: string;
-  defaultProject?: string;
+  service: TaskBoardService;
 }
 
 export function createMcpHandler(options: McpServerOptions) {
-  const service = new TaskBoardService({
-    root: options.root,
-    defaultProject: options.defaultProject,
-  });
-  const protocol = new McpProtocol(createTools(service));
+  const protocol = new McpProtocol(createTools(options.service));
   return (message: unknown): Promise<RpcResponse | null> =>
     protocol.handle(message);
 }

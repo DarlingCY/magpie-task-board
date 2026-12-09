@@ -71,7 +71,7 @@ export interface ProjectCounts {
 }
 
 export interface ProjectInfo {
-  /** Relative POSIX path from the workspace root; `.` is the root board. */
+  /** Unique slug assigned when the folder was registered. */
   id: string;
   name: string;
   directory: string;

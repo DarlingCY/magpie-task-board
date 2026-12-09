@@ -7,7 +7,6 @@ const STATUS_LABELS = {
 const PRIORITY_LABELS = { none: "无", low: "低", medium: "中", high: "高" };
 
 const state = {
-  root: "",
   projects: [],
   selected: ALL_TASKS,
   board: null,
@@ -20,7 +19,7 @@ const state = {
 };
 
 const $ = (selector) => document.querySelector(selector);
-const projectQuery = (id) => `?project=${encodeURIComponent(id ?? ".")}`;
+const projectQuery = (id) => `?project=${encodeURIComponent(id ?? "")}`;
 const taskProjectId = (task) => task.projectId ?? state.selected;
 
 const TOKEN =
@@ -80,12 +79,6 @@ function showToast(message, isError = false) {
   }, 3200);
 }
 
-
-function basename(path) {
-  const parts = String(path).split(/[\\/]+/).filter(Boolean);
-  return parts.at(-1) ?? "";
-}
-
 function formatDate(iso, withTime = false) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
@@ -101,9 +94,7 @@ function formatDate(iso, withTime = false) {
 
 async function refreshProjects() {
   const data = await api("/api/projects");
-  state.root = data.root ?? "";
-  state.projects = data.projects;
-  $("#new-project").disabled = !state.root;
+  state.projects = data.projects ?? [];
   renderProjectOptions();
   updateAllTasksCount();
   syncProjectSelection();
@@ -122,17 +113,10 @@ function updateAllTasksCount() {
 function renderProjectOptions() {
   const list = $("#project-list");
   list.replaceChildren();
-  if (!state.root) {
-    const empty = document.createElement("p");
-    empty.className = "project-empty";
-    empty.textContent = "请选择工作区文件夹";
-    list.append(empty);
-    return;
-  }
   if (state.projects.length === 0) {
     const empty = document.createElement("p");
     empty.className = "project-empty";
-    empty.textContent = "暂无项目";
+    empty.textContent = "还没有项目";
     list.append(empty);
     return;
   }
@@ -140,27 +124,43 @@ function renderProjectOptions() {
 }
 
 function createProjectRow(project) {
-  const row = document.createElement("button");
-  row.type = "button";
-  row.className = "project";
+  const row = document.createElement("div");
+  row.className = "project-row";
   row.dataset.projectId = project.id;
-  row.setAttribute("aria-label", `Open ${project.name}`);
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "project";
+  button.dataset.projectId = project.id;
+  button.setAttribute("aria-label", `打开 ${project.name}`);
 
   const name = document.createElement("span");
   name.className = "project-name";
   name.textContent = project.name;
-  row.append(name);
+  button.append(name);
 
   if (project.counts.total > 0) {
     const count = document.createElement("span");
     count.className = "project-count";
     count.textContent = String(project.counts.total);
-    row.append(count);
+    button.append(count);
   }
 
-  row.addEventListener("click", () => {
+  button.addEventListener("click", () => {
     selectProject(project.id).catch((error) => showToast(error.message, true));
   });
+
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "project-remove";
+  remove.title = "移除项目";
+  remove.setAttribute("aria-label", `移除项目 ${project.name}`);
+  remove.textContent = "×";
+  remove.addEventListener("click", () => {
+    removeProject(project).catch((error) => showToast(error.message, true));
+  });
+
+  row.append(button, remove);
   return row;
 }
 
@@ -209,10 +209,18 @@ function ensureProjectOption(project) {
 }
 
 function renderHeader() {
-  const board = state.board;
-  if (!board) return;
-  $("#empty-board").hidden = board.exists;
-  $("#board").hidden = !board.exists;
+  const noProjects = state.projects.length === 0;
+  const showEmpty = noProjects || !state.board?.exists;
+  $("#empty-board").hidden = !showEmpty;
+  $("#board").hidden = showEmpty;
+  if (!showEmpty) return;
+  $("#empty-title").textContent = noProjects
+    ? "还没有项目"
+    : "找不到 TaskBoard.md";
+  $("#empty-copy").textContent = noProjects
+    ? "添加一个项目文件夹，看板会在里面创建 TaskBoard.md。"
+    : "重新添加这个项目文件夹即可重新创建 TaskBoard.md。";
+  $("#empty-add-project").textContent = noProjects ? "添加项目" : "重新添加";
 }
 
 function renderBoard() {
@@ -852,6 +860,10 @@ async function refreshBoardInPlace() {
 
 async function refreshBoard() {
   await refreshProjects();
+  if (state.projects.length === 0) {
+    await selectAllOrEmpty();
+    return;
+  }
   await loadBoard();
 }
 
@@ -869,10 +881,18 @@ async function refreshNow() {
   }
 }
 
+function applyAutoRefreshState() {
+  const enabled = state.autoRefresh;
+  const button = $("#auto-refresh");
+  button.setAttribute("aria-pressed", String(enabled));
+  button.title = enabled ? "自动刷新：开（每 15 秒）" : "自动刷新：已关闭";
+  $("#auto-refresh-label").textContent = enabled ? "自动" : "已暂停";
+}
+
 function setAutoRefresh(enabled) {
   state.autoRefresh = enabled;
   rememberAutoRefresh(enabled);
-  $("#auto-refresh").setAttribute("aria-checked", String(enabled));
+  applyAutoRefreshState();
   if (enabled) void refreshNow();
 }
 
@@ -1018,90 +1038,80 @@ async function deleteComment(commentId) {
   }
 }
 
-async function createWorkspaceBoard() {
-  const button = $("#create-root-board");
-  button.disabled = true;
+async function selectAllOrEmpty() {
+  state.selected = ALL_TASKS;
+  if (state.projects.length > 0) {
+    await selectProject(ALL_TASKS);
+    return;
+  }
+  state.board = null;
+  syncProjectSelection();
+  renderHeader();
+  renderBoard();
+}
+
+async function removeProject(project) {
+  const confirmed = await askConfirm(
+    `移除项目「${project.name}」？只会取消注册，不会删除文件夹或 TaskBoard.md。`,
+  );
+  if (!confirmed) return;
   try {
-    const project = await api("/api/projects", {
+    await api("/api/projects/remove", {
       method: "POST",
-      body: { name: basename(state.root) || "任务看板", directory: "." },
+      body: { project: project.id },
     });
     await refreshProjects();
-    await selectProject(project.id);
-    showToast("看板已创建");
+    if (state.selected === ALL_TASKS || state.selected === project.id) {
+      await selectAllOrEmpty();
+    }
+    showToast(`已移除 ${project.name}`);
   } catch (error) {
     showToast(error.message, true);
-  } finally {
-    button.disabled = false;
   }
 }
 
-function openWorkspaceDialog() {
-  $("#workspace-path").value = state.root || "";
-  $("#workspace-error").hidden = true;
-  const dialog = $("#workspace-dialog");
-  if (!dialog.open) dialog.showModal();
-  $("#workspace-path").focus();
-  $("#workspace-path").select();
-}
-
-async function saveWorkspace(event) {
-  event.preventDefault();
-  const root = $("#workspace-path").value.trim();
-  if (!root) return;
-  const submit = $("#save-workspace");
-  submit.disabled = true;
-  $("#workspace-error").hidden = true;
-  try {
-    const data = await api("/api/workspace", { method: "POST", body: { root } });
-    state.root = data.root;
-    state.projects = data.projects;
-    state.selected = ALL_TASKS;
-    $("#workspace-dialog").close();
-    renderProjectOptions();
-    updateAllTasksCount();
-    await selectProject(ALL_TASKS);
-    showToast(`工作区：${data.root}`);
-  } catch (error) {
-    const box = $("#workspace-error");
-    box.textContent = error.message;
-    box.hidden = false;
-  } finally {
-    submit.disabled = false;
-  }
-}
-
-function openProjectDialog() {
-  $("#project-name").value = "";
+function openAddProjectDialog() {
   $("#project-directory").value = "";
+  $("#project-name").value = "";
   $("#project-error").hidden = true;
-  $("#project-dialog").showModal();
-  $("#project-name").focus();
+  const dialog = $("#project-dialog");
+  if (!dialog.open) dialog.showModal();
+  $("#project-directory").focus();
 }
 
-async function createProject(event) {
+async function addProject(event) {
   event.preventDefault();
-  const name = $("#project-name").value.trim();
-  if (!name) return;
   const directory = $("#project-directory").value.trim();
-  const submit = $("#save-project");
+  const box = $("#project-error");
+  if (!directory) {
+    box.textContent = "请输入项目文件夹的绝对路径。";
+    box.hidden = false;
+    $("#project-directory").focus();
+    return;
+  }
+  const name = $("#project-name").value.trim();
+  const submit = $("#add-project");
+  if (submit.disabled) return;
   submit.disabled = true;
-  $("#project-error").hidden = true;
+  submit.textContent = "添加中…";
+  box.hidden = true;
   try {
-    const project = await api("/api/projects", {
+    const data = await api("/api/projects/add", {
       method: "POST",
-      body: { name, directory: directory || undefined },
+      body: name ? { directory, name } : { directory },
     });
-    $("#project-dialog").close();
+    const project = data.project;
+    if (!project?.id) throw new Error("服务器返回的项目数据不完整。");
     await refreshProjects();
     await selectProject(project.id);
-    showToast(`已创建 ${project.name}`);
+    $("#project-dialog").close();
+    showToast(`已添加 ${project.name ?? project.id}`);
   } catch (error) {
-    const box = $("#project-error");
     box.textContent = error.message;
     box.hidden = false;
   } finally {
     submit.disabled = false;
+    submit.textContent = "添加";
   }
 }
 
@@ -1127,15 +1137,14 @@ function bindEvents() {
     true,
   );
   state.autoRefresh = storedAutoRefresh();
-  $("#auto-refresh").setAttribute("aria-checked", String(state.autoRefresh));
+  applyAutoRefreshState();
   $("#refresh-board").addEventListener("click", () => {
     void refreshNow();
   });
   $("#auto-refresh").addEventListener("click", () => {
     setAutoRefresh(!state.autoRefresh);
   });
-  $("#save-workspace").addEventListener("click", saveWorkspace);
-  $("#save-project").addEventListener("click", createProject);
+  $("#add-project").addEventListener("click", addProject);
   $("#save-task").addEventListener("click", saveTask);
   $("#all-tasks").addEventListener("click", () => {
     selectProject(ALL_TASKS).catch((error) => showToast(error.message, true));
@@ -1146,28 +1155,26 @@ function bindEvents() {
     list.hidden = !expanded;
     $("#toggle-projects").setAttribute("aria-expanded", String(expanded));
   });
-  $("#workspace-form").addEventListener("submit", saveWorkspace);
   $("#board").addEventListener("click", (event) => {
     const add = event.target.closest("[data-add-status]");
     if (!add) return;
     event.preventDefault();
     openTaskDialog(null, add.dataset.addStatus);
   });
-  $("#new-project").addEventListener("click", openProjectDialog);
-  $("#create-root-board").addEventListener("click", createWorkspaceBoard);
+  $("#new-project").addEventListener("click", openAddProjectDialog);
+  $("#empty-add-project").addEventListener("click", openAddProjectDialog);
   $("#task-form").addEventListener("submit", saveTask);
   $("#delete-task").addEventListener("click", deleteCurrentTask);
   $("#add-comment").addEventListener("click", addComment);
-  $("#project-form").addEventListener("submit", createProject);
-  for (const form of [$("#task-form"), $("#workspace-form"), $("#project-form")]) {
+  $("#project-form").addEventListener("submit", addProject);
+  for (const form of [$("#task-form"), $("#project-form")]) {
     form.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || event.isComposing) return;
       if (event.target instanceof HTMLTextAreaElement) return;
       if (event.target instanceof Element && event.target.closest(".select, button")) return;
       event.preventDefault();
       if (form.id === "task-form") saveTask(event);
-      else if (form.id === "workspace-form") saveWorkspace(event);
-      else createProject(event);
+      else addProject(event);
     });
   }
   $("#comment-body").addEventListener("keydown", (event) => {
@@ -1226,18 +1233,10 @@ function bindEvents() {
 async function init() {
   bindEvents();
   try {
-    const workspace = await api("/api/workspace");
-    state.root = workspace.root ?? "";
-    if (!workspace.configured) {
-      renderProjectOptions();
-      openWorkspaceDialog();
-      return;
-    }
     await refreshProjects();
-    await selectProject(ALL_TASKS);
+    await selectAllOrEmpty();
   } catch (error) {
-    showToast("加载失败", true);
-    showToast(error.message, true);
+    showToast(error.message || "加载失败", true);
   }
 }
 
@@ -1257,9 +1256,7 @@ setInterval(() => {
 }, AUTO_REFRESH_MS);
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state.autoRefresh) {
-    refreshBoard().catch(() => {});
-  }
+  if (!document.hidden && state.autoRefresh) refreshBoard().catch(() => {});
 });
 
 // The service makes a new session token when it restarts (plugin update,

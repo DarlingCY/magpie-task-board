@@ -33,6 +33,7 @@ export default {
         instance = await startBoardServer({
           port,
           hostname: "127.0.0.1",
+          projectsFile: join(dataDir, "projects.json"),
           workspaceFile: join(dataDir, "workspace.json"),
           version: VERSION,
           token: randomUUID(),

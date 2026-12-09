@@ -11,10 +11,17 @@ file.
 
 ## Find the board
 
-- `list_projects` lists boards under the server's workspace root, which is the
-  directory the agent starts in by default.
-- Pass `project` only when the target is not the current project root: a project
-  id from `list_projects`, a directory, or a path to a `TaskBoard.md`.
+- `list_projects` returns the registered project folders and their task
+  counts.
+- Pass `project` to address a board other than the default: a project id from
+  `list_projects`, an exact project name, a registered folder, or a path to a
+  `TaskBoard.md`.
+- Without `project`, the tools use the server's default project, or the only
+  registered project. When several projects are registered, name the one you
+  mean.
+- Register a folder that is missing from the list with `create_project`
+  (`directory` required, an absolute folder path; `name` optional); it creates
+  the folder and an empty `TaskBoard.md` if needed.
 
 ## Work with tasks
 

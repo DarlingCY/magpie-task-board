@@ -1,10 +1,17 @@
+import { stat } from "node:fs/promises";
 import { BoardStore } from "./store.ts";
-import { TaskBoardWorkspace } from "./projects.ts";
+import {
+  ProjectRegistry,
+  projectInfoFromBoard,
+  type ProjectSeed,
+  type RegisteredProject,
+} from "./projects.ts";
 import {
   BoardError,
   groupColumns,
   TASK_STATUSES,
   type AllTasksBoardView,
+  type Board,
   type BoardView,
   type Comment,
   type NewTaskInput,
@@ -16,8 +23,11 @@ import {
 } from "./types.ts";
 
 export interface TaskBoardServiceOptions {
-  root: string;
-  /** Project id used when a tool call omits `project`. Defaults to `.` (the root board). */
+  /** JSON registry of project folders. */
+  projectsFile?: string;
+  /** Explicit projects, e.g. a single folder for a CLI session. */
+  projects?: ProjectSeed[];
+  /** Project id, name, or folder used when a call omits `project`. */
   defaultProject?: string;
   now?: () => string;
 }
@@ -34,45 +44,52 @@ export interface ResolvedProject {
  * Both surfaces read and write the same Markdown documents.
  */
 export class TaskBoardService {
-  readonly workspace: TaskBoardWorkspace;
+  readonly projects: ProjectRegistry;
   readonly #defaultProject: string | undefined;
   readonly #now: (() => string) | undefined;
 
-  constructor(options: TaskBoardServiceOptions | string) {
-    const normalized: TaskBoardServiceOptions =
-      typeof options === "string" ? { root: options } : options;
-    this.workspace = new TaskBoardWorkspace(normalized.root);
-    this.#defaultProject = normalized.defaultProject;
-    this.#now = normalized.now;
-  }
-
-  get root(): string {
-    return this.workspace.root;
+  constructor(options: TaskBoardServiceOptions = {}) {
+    this.projects = new ProjectRegistry({
+      file: options.projectsFile,
+      projects: options.projects,
+    });
+    this.#defaultProject = options.defaultProject;
+    this.#now = options.now;
   }
 
   listProjects(): Promise<ProjectInfo[]> {
-    return this.workspace.listProjects();
+    return this.projects.list();
+  }
+
+  /** Registers a project folder, creating its TaskBoard.md when missing. */
+  addProject(directory: string, name?: string): Promise<ProjectInfo> {
+    return this.projects.add(directory, name);
+  }
+
+  /** Unregisters a project without deleting its TaskBoard.md. */
+  async removeProject(reference: string): Promise<void> {
+    await this.projects.remove(reference);
   }
 
   async resolve(project?: string): Promise<ResolvedProject> {
-    const reference = project?.trim() || this.#defaultProject?.trim() || ".";
-    const { id, directory } = this.workspace.resolveReference(reference);
-    const store = new BoardStore(directory, this.#now ? { now: this.#now } : {});
-    return { id, directory, store, exists: await store.exists() };
+    const reference = project?.trim();
+    const entry = reference
+      ? await this.projects.resolve(reference)
+      : await this.#defaultEntry();
+    const store = new BoardStore(entry.directory, this.#now ? { now: this.#now } : {});
+    return {
+      id: entry.id,
+      directory: entry.directory,
+      store,
+      exists: await store.exists(),
+    };
   }
 
   async getBoard(project?: string): Promise<BoardView> {
     const resolved = await this.resolve(project);
     const { board, exists } = await resolved.store.readState();
-    if (!exists && resolved.id !== ".") {
-      throw new BoardError(
-        "not_found",
-        `No TaskBoard.md for project "${resolved.id}".`,
-      );
-    }
-    const info = await this.workspace.projectInfo(resolved.id, board);
     return {
-      project: info,
+      project: await this.#projectInfo(resolved, board),
       title: board.title,
       boardPath: resolved.store.filePath,
       exists,
@@ -106,18 +123,8 @@ export class TaskBoardService {
     return { title: "所有任务", exists, columns };
   }
 
-  createProject(name: string, directory?: string): Promise<ProjectInfo> {
-    return this.workspace.createProject(name, directory);
-  }
-
   async createTask(project: string | undefined, input: NewTaskInput): Promise<Task> {
     const resolved = await this.resolve(project);
-    if (!resolved.exists && resolved.id !== ".") {
-      throw new BoardError(
-        "not_found",
-        `No TaskBoard.md for project "${resolved.id}". Create the project first.`,
-      );
-    }
     return resolved.store.createTask(input);
   }
 
@@ -156,6 +163,32 @@ export class TaskBoardService {
     commentId: string,
   ): Promise<Comment> {
     return (await this.#existingStore(project)).deleteComment(taskId, commentId);
+  }
+
+  async #defaultEntry(): Promise<RegisteredProject> {
+    const configured = this.#defaultProject?.trim();
+    if (configured) return this.projects.resolve(configured);
+    return this.projects.defaultEntry();
+  }
+
+  async #projectInfo(
+    resolved: ResolvedProject,
+    board: Board,
+  ): Promise<ProjectInfo> {
+    let updatedAt: string | null = null;
+    try {
+      updatedAt = (await stat(resolved.store.filePath)).mtime.toISOString();
+    } catch {
+      updatedAt = null;
+    }
+    return projectInfoFromBoard(
+      resolved.id,
+      resolved.directory,
+      resolved.store.filePath,
+      board,
+      resolved.exists,
+      updatedAt,
+    );
   }
 
   async #existingStore(project?: string): Promise<BoardStore> {

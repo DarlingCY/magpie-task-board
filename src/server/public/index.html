@@ -52,8 +52,8 @@
               id="new-project"
               class="icon-btn rail-add"
               type="button"
-              title="新建项目"
-              aria-label="新建项目"
+              title="添加项目"
+              aria-label="添加项目"
             >
               +
             </button>
@@ -83,6 +83,30 @@
             </svg>
             <span>刷新</span>
           </button>
+
+          <button
+            id="auto-refresh"
+            class="rail-settings rail-toggle"
+            type="button"
+            aria-pressed="true"
+            title="自动刷新：开（每 15 秒）"
+            aria-label="自动刷新"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="8" />
+              <path d="M12 7.5V12l3 2" />
+            </svg>
+            <span id="auto-refresh-label">自动</span>
+          </button>
+
           <span id="app-version" class="rail-version">__TASKBOARD_VERSION__</span>
         </div>
       </aside>
@@ -91,10 +115,12 @@
         <section class="page">
           <section id="empty-board" class="empty-board" hidden>
             <div class="empty-mark" aria-hidden="true">▤</div>
-            <h2>这里还没有 TaskBoard.md</h2>
-            <p>创建看板，把项目的任务和代码放在一起。</p>
-            <button id="create-root-board" class="btn primary" type="button">
-              创建看板
+            <h2 id="empty-title">还没有项目</h2>
+            <p id="empty-copy">
+              添加一个项目文件夹，看板会在里面创建 TaskBoard.md。
+            </p>
+            <button id="empty-add-project" class="btn primary" type="button">
+              添加项目
             </button>
           </section>
           <section id="board" class="board" aria-label="任务看板"></section>
@@ -323,8 +349,8 @@
       <form id="project-form">
         <header class="dialog-header">
           <div>
-            <p class="eyebrow">工作区</p>
-            <h2>新建项目</h2>
+            <p class="eyebrow">项目</p>
+            <h2>添加项目</h2>
           </div>
           <button
             class="icon-btn"
@@ -337,26 +363,34 @@
         </header>
         <div class="dialog-body">
           <label class="field">
-            <span class="field-label">名称</span>
-            <input
-              id="project-name"
-              type="text"
-              required
-              maxlength="120"
-              autocomplete="off"
-              placeholder="官网改版"
-            />
-          </label>
-          <label class="field">
-            <span class="field-label">
-              文件夹 <span class="hint">可选</span>
-            </span>
+            <span class="field-label">文件夹</span>
             <input
               id="project-directory"
               type="text"
+              required
+              spellcheck="false"
               autocomplete="off"
-              placeholder="website-redesign"
+              placeholder="C:\Users\me\Projects\stock"
             />
+            <p class="hint">
+              项目文件夹的绝对路径。文件夹不存在时会自动创建；没有
+              TaskBoard.md 时会自动生成。
+            </p>
+          </label>
+          <label class="field">
+            <span class="field-label">
+              名称 <span class="hint">可选</span>
+            </span>
+            <input
+              id="project-name"
+              type="text"
+              maxlength="120"
+              autocomplete="off"
+              placeholder="stock"
+            />
+            <p class="hint">
+              只在新建 TaskBoard.md 时使用；留空则使用文件夹名称。
+            </p>
           </label>
           <p id="project-error" class="form-error" hidden></p>
         </div>
@@ -365,65 +399,7 @@
           <button class="btn ghost" type="button" data-close-dialog="project-dialog">
             取消
           </button>
-          <button id="save-project" class="btn primary" type="button">创建项目</button>
-        </footer>
-      </form>
-    </dialog>
-
-    <dialog id="workspace-dialog" class="dialog dialog-small">
-      <form id="workspace-form">
-        <header class="dialog-header">
-          <div>
-            <p class="eyebrow">工作区</p>
-            <h2>选择文件夹</h2>
-          </div>
-          <button
-            class="icon-btn"
-            type="button"
-            data-close-dialog="workspace-dialog"
-            aria-label="关闭"
-          >
-            ×
-          </button>
-        </header>
-        <div class="dialog-body">
-          <label class="field">
-            <span class="field-label">文件夹</span>
-            <input
-              id="workspace-path"
-              type="text"
-              required
-              spellcheck="false"
-              autocomplete="off"
-              placeholder="C:\Users\me\Projects"
-            />
-          </label>
-          <div class="setting-row">
-            <div class="setting-copy">
-              <span class="field-label">自动刷新</span>
-              <p class="hint">每 15 秒检查一次看板的外部修改。</p>
-            </div>
-            <button
-              id="auto-refresh"
-              class="switch"
-              type="button"
-              role="switch"
-              aria-checked="true"
-              aria-label="自动刷新"
-              title="每 15 秒检查一次看板的外部修改"
-            ></button>
-          </div>
-          <p class="hint">
-            会在这个文件夹及其下两层目录中查找 TaskBoard.md。
-          </p>
-          <p id="workspace-error" class="form-error" hidden></p>
-        </div>
-        <footer class="dialog-footer">
-          <span class="spacer"></span>
-          <button class="btn ghost" type="button" data-close-dialog="workspace-dialog">
-            取消
-          </button>
-          <button id="save-workspace" class="btn primary" type="button">使用此文件夹</button>
+          <button id="add-project" class="btn primary" type="button">添加</button>
         </footer>
       </form>
     </dialog>
@@ -432,7 +408,7 @@
       <header class="dialog-header">
         <div>
           <p class="eyebrow">确认</p>
-          <h2>确认删除</h2>
+          <h2>确认</h2>
         </div>
         <button
           id="confirm-close"

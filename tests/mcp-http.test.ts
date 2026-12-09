@@ -9,7 +9,11 @@ const servers: BoardServer[] = [];
 async function makeServer(token?: string) {
   const root = await tempDir();
   dirs.push(root);
-  const server = await startBoardServer({ root, port: 0, token });
+  const server = await startBoardServer({
+    projects: [{ directory: root }],
+    port: 0,
+    token,
+  });
   servers.push(server);
   return { root, server };
 }

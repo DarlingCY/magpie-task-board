@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createMcpHandler } from "../src/mcp/server.ts";
 import { LATEST_PROTOCOL_VERSION } from "../src/mcp/protocol.ts";
 import type { RpcResponse } from "../src/mcp/protocol.ts";
+import { TaskBoardService } from "../src/core/service.ts";
 import type { BoardView, Comment, ProjectInfo, Task } from "../src/core/types.ts";
 import { cleanup, tempDir } from "./helpers.ts";
 
@@ -12,7 +13,8 @@ let nextId = 1;
 async function makeHandler() {
   const root = await tempDir();
   dirs.push(root);
-  const handler = createMcpHandler({ root });
+  const service = new TaskBoardService({ projects: [{ directory: root }] });
+  const handler = createMcpHandler({ service });
   return { root, handler };
 }
 
@@ -132,7 +134,10 @@ describe("MCP protocol", () => {
     expect(view.project.counts.done).toBe(1);
 
     const projects = await callTool(handler, "list_projects");
-    expect((projects.data as { projects: ProjectInfo[] }).projects[0]!.id).toBe(".");
+    const listed = projects.data as { projects: ProjectInfo[]; root?: unknown };
+    expect(listed.root).toBeUndefined();
+    expect(listed.projects).toHaveLength(1);
+    expect(view.project.id).toBe(listed.projects[0]!.id);
 
     await callTool(handler, "delete_comment", {
       taskId: task.id,
@@ -167,12 +172,23 @@ describe("MCP protocol", () => {
     });
     expect(missing.isError).toBe(true);
     expect(missing.text).toContain("not found");
+
+    const unknownProject = await callTool(handler, "get_board", {
+      project: "nope",
+    });
+    expect(unknownProject.isError).toBe(true);
+    expect(unknownProject.text).toContain("Unknown project");
   });
 
-  test("supports multiple projects by id", async () => {
-    const { handler } = await makeHandler();
-    const project = await callTool(handler, "create_project", { name: "Alpha" });
-    expect((project.data as ProjectInfo).id).toBe("alpha");
+  test("registers and resolves multiple projects", async () => {
+    const { handler, root } = await makeHandler();
+    const project = await callTool(handler, "create_project", {
+      directory: join(root, "alpha"),
+      name: "Alpha",
+    });
+    const registered = project.data as ProjectInfo;
+    expect(registered.id).toBe("alpha");
+    expect(registered.name).toBe("Alpha");
 
     const task = await callTool(handler, "create_task", {
       project: "alpha",
@@ -180,9 +196,14 @@ describe("MCP protocol", () => {
     });
     expect(task.isError).toBe(false);
 
-    const board = await callTool(handler, "get_board", { project: "alpha" });
-    expect((board.data as BoardView).project.id).toBe("alpha");
-    expect((board.data as BoardView).columns[0]!.tasks).toHaveLength(1);
+    const byName = await callTool(handler, "get_board", { project: "Alpha" });
+    const alpha = byName.data as BoardView;
+    expect(alpha.project.id).toBe("alpha");
+    expect(alpha.columns[0]!.tasks).toHaveLength(1);
+
+    const missing = await callTool(handler, "create_project", { name: "No dir" });
+    expect(missing.isError).toBe(true);
+    expect(missing.text).toContain("directory");
   });
 });
 
@@ -191,7 +212,7 @@ describe("MCP stdio transport", () => {
     const root = await tempDir();
     dirs.push(root);
     const script = join(import.meta.dir, "..", "src", "mcp", "bin.ts");
-    const child = Bun.spawn(["bun", script, "--root", root], {
+    const child = Bun.spawn(["bun", script, root], {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",

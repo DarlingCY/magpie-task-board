@@ -1,11 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { dirname, resolve } from "node:path";
 import { TaskBoardService } from "../core/service.ts";
 import { readNewTaskInput, readTaskPatch } from "../core/inputs.ts";
 import { isRecord } from "../core/json.ts";
+import { migrateWorkspace, type ProjectSeed } from "../core/projects.ts";
 import {
   BoardError,
   isTaskStatus,
@@ -27,13 +27,15 @@ interface Asset {
 }
 
 export interface BoardServerOptions {
-  /** Initial workspace root. Omit to start unconfigured and let the page choose one. */
-  root?: string;
+  /** Explicit projects, e.g. a single folder for `taskboard serve <dir>`. */
+  projects?: ProjectSeed[];
+  /** JSON registry that persists the registered project folders. */
+  projectsFile?: string;
+  /** Legacy workspace file, migrated once into projectsFile and then removed. */
+  workspaceFile?: string;
   port?: number;
   hostname?: string;
   defaultProject?: string;
-  /** JSON file that remembers the chosen workspace root across restarts. */
-  workspaceFile?: string;
   /** Shown in the sidebar footer. */
   version?: string;
   /** Enables token/cookie auth, Host checks and CORS for the plugin page. */
@@ -49,47 +51,22 @@ export interface BoardServer {
 const SESSION_COOKIE = "tb_session";
 const TOKEN_HEADER = "x-taskboard-token";
 
-interface BoardContext {
-  root(): string | null;
-  service(): TaskBoardService;
-  setRoot(root: string): Promise<TaskBoardService>;
-}
 
 export async function startBoardServer(
   options: BoardServerOptions,
 ): Promise<BoardServer> {
+  await migrateWorkspace({
+    workspaceFile: options.workspaceFile,
+    projectsFile: options.projectsFile,
+  });
   const assets = await loadAssets(options.version ?? "", options.token ?? "");
-  const saved = options.root ? null : await readSavedRoot(options.workspaceFile);
-  const state = { root: options.root ? resolve(options.root) : saved };
-  let service = state.root
-    ? new TaskBoardService({
-        root: state.root,
-        defaultProject: options.defaultProject,
-      })
-    : null;
-  const boards: BoardContext = {
-    root: () => state.root,
-    service: () => {
-      if (!service) {
-        throw new BoardError("invalid", "Choose a workspace folder first.");
-      }
-      return service;
-    },
-    async setRoot(next) {
-      state.root = next;
-      service = new TaskBoardService({
-        root: next,
-        defaultProject: options.defaultProject,
-      });
-      await saveWorkspace(options.workspaceFile, next);
-      return service;
-    },
-  };
-  let actualPort = 0;
-  const mcpHttp = createMcpHttpHandler({
-    root: () => boards.root(),
+  const service = new TaskBoardService({
+    projectsFile: options.projectsFile,
+    projects: options.projects,
     defaultProject: options.defaultProject,
   });
+  let actualPort = 0;
+  const mcpHttp = createMcpHttpHandler({ service });
   const loopbackHost = (host: string | null) =>
     host === `127.0.0.1:${actualPort}` ||
     host === `localhost:${actualPort}` ||
@@ -128,7 +105,7 @@ export async function startBoardServer(
     if (denial) return withCors(denial, origin);
     try {
       const response = url.pathname.startsWith("/api/")
-        ? await handleApi(request, url, boards)
+        ? await handleApi(request, url, service)
         : serveAsset(request, url, assets);
       if (
         options.token &&
@@ -223,27 +200,6 @@ function hasSession(request: Request, token: string): boolean {
     .some((part) => part.trim() === `${SESSION_COOKIE}=${token}`);
 }
 
-async function readSavedRoot(file: string | undefined): Promise<string | null> {
-  if (!file) return null;
-  try {
-    const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
-    const value = isRecord(parsed) ? parsed.root : undefined;
-    return typeof value === "string" && value.trim()
-      ? resolve(value.trim())
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-async function saveWorkspace(
-  file: string | undefined,
-  root: string,
-): Promise<void> {
-  if (!file) return;
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, `${JSON.stringify({ root }, null, 2)}\n`, "utf8");
-}
 
 async function respond(
   incoming: IncomingMessage,
@@ -353,7 +309,7 @@ function serveAsset(
 async function handleApi(
   request: Request,
   url: URL,
-  boards: BoardContext,
+  service: TaskBoardService,
 ): Promise<Response> {
   let segments: string[];
   try {
@@ -364,64 +320,44 @@ async function handleApi(
   const project = url.searchParams.get("project")?.trim() || undefined;
   const method = request.method;
 
-  if (segments[1] === "workspace") {
-    if (method === "GET") {
-      const root = boards.root();
-      return json({ root, configured: root !== null });
-    }
-    if (method === "POST") {
-      const body = await readJsonBody(request);
-      const value = typeof body.root === "string" ? body.root.trim() : "";
-      if (!value) {
-        throw new BoardError("invalid", "Workspace folder is required.");
-      }
-      const target = resolve(value);
-      const info = await stat(target).catch(() => null);
-      if (!info?.isDirectory()) {
-        throw new BoardError("invalid", `Not a folder: ${target}`);
-      }
-      const service = await boards.setRoot(target);
-      return json({
-        root: target,
-        configured: true,
-        projects: await service.listProjects(),
-      });
-    }
-    return methodNotAllowed();
-  }
-
-  if (segments[1] === "health" && method === "GET") {
-    return json({ ok: true, root: boards.root() });
+  if (segments[1] === "health" && segments.length === 2 && method === "GET") {
+    return json({ ok: true });
   }
 
   if (segments[1] === "projects") {
-    if (method === "GET") {
-      const root = boards.root();
-      if (!root) return json({ root: null, projects: [] });
-      return json({ root, projects: await boards.service().listProjects() });
+    if (segments.length === 2 && method === "GET") {
+      return json({ projects: await service.listProjects() });
     }
-    if (method === "POST") {
+    if (segments[2] === "add" && segments.length === 3 && method === "POST") {
       const body = await readJsonBody(request);
-      const name = body.name;
-      if (typeof name !== "string" || !name.trim()) {
-        throw new BoardError("invalid", "Project name is required.");
+      const directory = typeof body.directory === "string" ? body.directory.trim() : "";
+      if (!directory) {
+        throw new BoardError("invalid", "Project folder is required.");
       }
-      const directory =
-        typeof body.directory === "string" ? body.directory : undefined;
-      return json(await boards.service().createProject(name, directory), 201);
+      const name =
+        typeof body.name === "string" && body.name.trim() ? body.name : undefined;
+      return json({ project: await service.addProject(directory, name) }, 201);
+    }
+    if (segments[2] === "remove" && segments.length === 3 && method === "POST") {
+      const body = await readJsonBody(request);
+      const reference = typeof body.project === "string" ? body.project.trim() : "";
+      if (!reference) {
+        throw new BoardError("invalid", "project is required.");
+      }
+      await service.removeProject(reference);
+      return json({ removed: true });
     }
     return methodNotAllowed();
   }
 
   if (segments[1] === "board" && segments.length === 2 && method === "GET") {
     if (url.searchParams.get("all") === "1") {
-      return json(await boards.service().getAllTasksBoard());
+      return json(await service.getAllTasksBoard());
     }
-    return json(await boards.service().getBoard(project));
+    return json(await service.getBoard(project));
   }
 
   if (segments[1] === "tasks") {
-    const service = boards.service();
     if (segments.length === 2 && method === "POST") {
       const input = readNewTaskInput(await readJsonBody(request));
       return json(await service.createTask(project, input), 201);
