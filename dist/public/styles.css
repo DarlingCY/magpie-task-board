@@ -1397,3 +1397,18 @@ textarea::-webkit-scrollbar-thumb:hover,
 .markdown pre::-webkit-scrollbar-thumb:hover {
   background-color: color-mix(in srgb, var(--muted) 65%, transparent);
 }
+
+/* ---------- selection ---------- */
+
+body {
+  user-select: none;
+}
+
+input,
+textarea,
+.description-preview,
+.markdown,
+.comment-body,
+.comment-source {
+  user-select: text;
+}

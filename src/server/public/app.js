@@ -788,8 +788,9 @@ function openTaskDialog(task, defaultStatus = "todo") {
 
   const dialog = $("#task-dialog");
   if (!dialog.open) dialog.showModal();
-  $("#task-title").focus();
-  $("#task-title").select();
+  const title = $("#task-title");
+  title.focus();
+  title.setSelectionRange(title.value.length, title.value.length);
 }
 
 function renderComments(task) {
