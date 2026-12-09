@@ -1358,7 +1358,8 @@ select {
 textarea,
 .select-list,
 .comment-source,
-.markdown pre {
+.markdown pre,
+.cards {
   scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent;
   scrollbar-width: thin;
 }
@@ -1367,7 +1368,8 @@ textarea,
 textarea::-webkit-scrollbar,
 .select-list::-webkit-scrollbar,
 .comment-source::-webkit-scrollbar,
-.markdown pre::-webkit-scrollbar {
+.markdown pre::-webkit-scrollbar,
+.cards::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
@@ -1376,7 +1378,8 @@ textarea::-webkit-scrollbar,
 textarea::-webkit-scrollbar-track,
 .select-list::-webkit-scrollbar-track,
 .comment-source::-webkit-scrollbar-track,
-.markdown pre::-webkit-scrollbar-track {
+.markdown pre::-webkit-scrollbar-track,
+.cards::-webkit-scrollbar-track {
   background: transparent;
 }
 
@@ -1384,7 +1387,8 @@ textarea::-webkit-scrollbar-track,
 textarea::-webkit-scrollbar-thumb,
 .select-list::-webkit-scrollbar-thumb,
 .comment-source::-webkit-scrollbar-thumb,
-.markdown pre::-webkit-scrollbar-thumb {
+.markdown pre::-webkit-scrollbar-thumb,
+.cards::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: 999px;
   background: color-mix(in srgb, var(--muted) 45%, transparent);
@@ -1395,7 +1399,8 @@ textarea::-webkit-scrollbar-thumb,
 textarea::-webkit-scrollbar-thumb:hover,
 .select-list::-webkit-scrollbar-thumb:hover,
 .comment-source::-webkit-scrollbar-thumb:hover,
-.markdown pre::-webkit-scrollbar-thumb:hover {
+.markdown pre::-webkit-scrollbar-thumb:hover,
+.cards::-webkit-scrollbar-thumb:hover {
   background-color: color-mix(in srgb, var(--muted) 65%, transparent);
 }
 
