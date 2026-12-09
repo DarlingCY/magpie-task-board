@@ -100,7 +100,9 @@ export class ProjectRegistry {
     const target = resolve(value);
     const existing = this.#byDirectory(target);
     const store = new BoardStore(existing?.directory ?? target);
-    if (!(await store.exists())) {
+    if (await store.exists()) {
+      await store.migrateLegacyStatuses();
+    } else {
       await store.init(name?.trim() || basename(store.directory));
     }
     if (existing) return describeProject(existing);

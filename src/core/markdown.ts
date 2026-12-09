@@ -1,4 +1,11 @@
-import { commentIdFor, normalizePriority, normalizeStatusHeading, oneLine, stripWrapping } from "./ids.ts";
+import {
+  commentIdFor,
+  isLegacyDoneHeading,
+  normalizePriority,
+  normalizeStatusHeading,
+  oneLine,
+  stripWrapping,
+} from "./ids.ts";
 import {
   STATUS_LABELS,
   TASK_STATUSES,
@@ -51,6 +58,15 @@ export function parseBoardTitle(source: string): string | null {
   return null;
 }
 
+/** True when the file still has a retired Done section. */
+export function hasLegacyDoneSection(source: string): boolean {
+  for (const line of source.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")) {
+    const match = /^##\s+(.+?)\s*$/.exec(line);
+    if (match?.[1] && isLegacyDoneHeading(match[1])) return true;
+  }
+  return false;
+}
+
 export function parseBoard(source: string, options: ParseOptions = {}): Board {
   const now = options.now ?? new Date().toISOString();
   const lines = source.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
@@ -61,6 +77,7 @@ export function parseBoard(source: string, options: ParseOptions = {}): Board {
   let column: TaskStatus | null = null;
   let current: RawTask | null = null;
   let sawColumn = false;
+  let skipping = false;
 
   const finishTask = () => {
     if (!current) return;
@@ -75,12 +92,12 @@ export function parseBoard(source: string, options: ParseOptions = {}): Board {
     const h4 = /^####\s+(.+?)\s*$/.exec(line);
 
     if (h1) {
-      if (!sawColumn && !current && title === null) {
+      if (!skipping && !sawColumn && !current && title === null) {
         title = h1[1]!.trim();
         continue;
       }
       if (current) current.body.push(line);
-      else intro.push(line);
+      else if (!skipping) intro.push(line);
       continue;
     }
 
@@ -90,17 +107,20 @@ export function parseBoard(source: string, options: ParseOptions = {}): Board {
       if (status) {
         column = status;
         sawColumn = true;
-      } else if (sawColumn) {
-        // Unrecognized column headings are not part of the supported format.
-        // Keep them out of task bodies to avoid silent corruption.
-        intro.push(line);
+        skipping = false;
+      } else if (skipping || sawColumn || isLegacyDoneHeading(h2[1]!)) {
+        // The retired Done column and any other unsupported column are
+        // dropped entirely: their tasks are removed, and nothing from the
+        // section leaks into the board intro.
+        column = null;
+        skipping = true;
       } else {
         intro.push(line);
       }
       continue;
     }
 
-    if (h3 && sawColumn) {
+    if (h3 && sawColumn && !skipping) {
       finishTask();
       current = {
         title: h3[1]!.trim(),
@@ -112,6 +132,8 @@ export function parseBoard(source: string, options: ParseOptions = {}): Board {
       };
       continue;
     }
+
+    if (skipping) continue;
 
     if (!current) {
       intro.push(line);
@@ -320,7 +342,11 @@ export function summarizeBoard(board: Board): {
   counts: Record<TaskStatus, number>;
   total: number;
 } {
-  const counts: Record<TaskStatus, number> = { todo: 0, "in-progress": 0, done: 0 };
+  const counts: Record<TaskStatus, number> = {
+    confirm: 0,
+    todo: 0,
+    "in-progress": 0,
+  };
   for (const task of board.tasks) counts[task.status] += 1;
   return { title: board.title, counts, total: board.tasks.length };
 }

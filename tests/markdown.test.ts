@@ -49,11 +49,7 @@ describe("TaskBoard.md format", () => {
     const board = parseBoard(SAMPLE, { now: NOW });
     expect(board.title).toBe("Launch Plan");
     expect(board.intro).toBe("Notes for the team.");
-    expect(board.tasks.map((task) => task.status)).toEqual([
-      "todo",
-      "in-progress",
-      "done",
-    ]);
+    expect(board.tasks.map((task) => task.status)).toEqual(["todo", "in-progress"]);
 
     const docs = board.tasks[0]!;
     expect(docs.title).toBe("Write docs");
@@ -62,6 +58,71 @@ describe("TaskBoard.md format", () => {
     expect(docs.comments).toHaveLength(2);
     expect(docs.comments[0]!.body).toBe("Looks good\nPlease add examples.");
     expect(docs.comments[1]!.createdAt).toBe(NOW);
+  });
+
+  test("drops the retired Done section without absorbing it", () => {
+    const board = parseBoard(SAMPLE, { now: NOW });
+    expect(board.tasks.map((task) => task.title)).toEqual([
+      "Write docs",
+      "Build UI",
+    ]);
+
+    const rendered = serializeBoard(board);
+    expect(rendered).not.toContain("## Done");
+    expect(rendered).not.toContain("Kickoff");
+    expect(rendered).toContain("## Awaiting Confirmation");
+  });
+
+  test("skips a leading Done section and unknown columns", () => {
+    const source = `# Old Board
+
+Intro stays.
+
+## Done
+
+### Finished
+- id: \`TASK-9\`
+
+Gone forever.
+
+## Archived
+
+### Shelved
+- id: \`TASK-8\`
+
+## To Do
+
+### Remaining
+- id: \`TASK-2\`
+`;
+    const board = parseBoard(source, { now: NOW });
+    expect(board.intro).toBe("Intro stays.");
+    expect(board.tasks.map((task) => [task.title, task.status])).toEqual([
+      ["Remaining", "todo"],
+    ]);
+
+    const rendered = serializeBoard(board);
+    expect(rendered).not.toContain("Finished");
+    expect(rendered).not.toContain("Shelved");
+    expect(rendered).not.toContain("## Archived");
+  });
+
+  test("parses Awaiting Confirmation and its aliases", () => {
+    for (const heading of [
+      "Awaiting Confirmation",
+      "Confirm",
+      "Needs confirmation",
+      "Pending Confirmation",
+      "待确认",
+    ]) {
+      const board = parseBoard(`## ${heading}\n\n### Check\n`, { now: NOW });
+      expect(board.tasks[0]!.status).toBe("confirm");
+    }
+
+    const board = parseBoard("## 待确认\n\n### A\n\n## To Do\n\n### B\n", {
+      now: NOW,
+    });
+    expect(board.tasks.map((task) => task.status)).toEqual(["confirm", "todo"]);
   });
 
   test("round-trips to identical parsed data", () => {
@@ -120,7 +181,9 @@ More text.
 
   test("creates and renders an empty board with all three columns", () => {
     const rendered = serializeBoard(createEmptyBoard("Empty"));
-    expect(rendered).toBe("# Empty\n\n## To Do\n\n## In Progress\n\n## Done\n");
+    expect(rendered).toBe(
+      "# Empty\n\n## Awaiting Confirmation\n\n## To Do\n\n## In Progress\n",
+    );
     expect(parseBoard(rendered).tasks).toEqual([]);
   });
 

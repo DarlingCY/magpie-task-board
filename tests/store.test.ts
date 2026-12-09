@@ -59,15 +59,98 @@ describe("BoardStore", () => {
     ]);
     expect(board.tasks[2]!.status).toBe("in-progress");
 
-    await store.moveTask(first.id, "done", 0);
+    await store.moveTask(first.id, "confirm", 0);
     await store.deleteTask(third.id);
     board = await store.read();
-    expect(board.tasks.map((task) => task.title)).toEqual(["Second edited", "First"]);
-    expect(board.tasks[1]!.status).toBe("done");
+    expect(board.tasks.map((task) => task.title)).toEqual(["First", "Second edited"]);
+    expect(board.tasks[0]!.status).toBe("confirm");
 
     const raw = await readFile(store.filePath, "utf8");
-    expect(raw).toContain("## Done");
+    expect(raw).toContain("## Awaiting Confirmation");
+    expect(raw).not.toContain("## Done");
     expect(raw).not.toContain("Third");
+  });
+
+  test("migrates a legacy Done section and is idempotent", async () => {
+    const store = await makeStore();
+    const legacy = `# Legacy Board
+
+Keep this intro.
+
+## To Do
+
+### Write docs
+- id: \`TASK-1\`
+- priority: high
+- created: 2026-12-01T08:00:00.000Z
+- updated: 2026-12-02T09:30:00.000Z
+- estimate: 2d
+
+Explain the API.
+
+#### Comments
+
+- **2026-12-01T10:00:00.000Z** — Looks good
+  Please add examples.
+
+## In Progress
+
+### Build UI
+- id: \`TASK-2\`
+- created: 2026-12-02T08:00:00.000Z
+- updated: 2026-12-02T08:00:00.000Z
+
+## Done
+
+### Kickoff
+- id: \`TASK-3\`
+- created: 2026-12-01T07:00:00.000Z
+- updated: 2026-12-01T07:00:00.000Z
+
+#### Comments
+
+- **2026-12-01T07:30:00.000Z** — Shipped
+`;
+    await writeFile(store.filePath, legacy, "utf8");
+
+    expect(await store.migrateLegacyStatuses()).toBe(true);
+    const text = await readFile(store.filePath, "utf8");
+    expect(text).not.toContain("## Done");
+    expect(text).not.toContain("Kickoff");
+    expect(text).not.toContain("Shipped");
+    expect(text).toContain("# Legacy Board");
+    expect(text).toContain("Keep this intro.");
+    expect(text).toContain("## To Do");
+    expect(text).toContain("## In Progress");
+    expect(text).toContain("### Write docs");
+    expect(text).toContain("- id: \`TASK-1\`");
+    expect(text).toContain("- estimate: 2d");
+    expect(text).toContain("Please add examples.");
+
+    const board = await store.read();
+    expect(board.tasks.map((task) => [task.id, task.title, task.status])).toEqual([
+      ["TASK-1", "Write docs", "todo"],
+      ["TASK-2", "Build UI", "in-progress"],
+    ]);
+    expect(board.tasks[0]!.comments.map((comment) => comment.body)).toEqual([
+      "Looks good\nPlease add examples.",
+    ]);
+    expect(board.tasks[0]!.extra).toEqual({ estimate: "2d" });
+
+    expect(await store.migrateLegacyStatuses()).toBe(false);
+    expect(await readFile(store.filePath, "utf8")).toBe(text);
+  });
+
+  test("migration leaves current and missing boards alone", async () => {
+    const store = await makeStore();
+    expect(await store.migrateLegacyStatuses()).toBe(false);
+    expect(await store.exists()).toBe(false);
+
+    await store.init("Current");
+    await store.createTask({ title: "Keep" });
+    const before = await readFile(store.filePath, "utf8");
+    expect(await store.migrateLegacyStatuses()).toBe(false);
+    expect(await readFile(store.filePath, "utf8")).toBe(before);
   });
 
   test("numbers each board from TASK-1 and migrates legacy ids", async () => {

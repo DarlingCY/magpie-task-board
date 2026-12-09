@@ -24,6 +24,7 @@ export function commentIdFor(
 }
 
 export function normalizeStatusHeading(heading: string): TaskStatus | null {
+  if (heading.replace(/\s+/g, "") === "待确认") return "confirm";
   const key = heading
     .trim()
     .toLowerCase()
@@ -32,8 +33,28 @@ export function normalizeStatusHeading(heading: string): TaskStatus | null {
   if (key === "inprogress" || key === "doing" || key === "wip") {
     return "in-progress";
   }
-  if (key === "done" || key === "completed" || key === "complete") return "done";
+  if (
+    key === "confirm" ||
+    key === "awaitingconfirmation" ||
+    key === "needsconfirmation" ||
+    key === "pendingconfirmation"
+  ) {
+    return "confirm";
+  }
   return null;
+}
+
+/**
+ * The retired Done column. Its heading is still recognized so the parser and
+ * the board migration can drop the whole section instead of mapping its tasks
+ * to a live status.
+ */
+export function isLegacyDoneHeading(heading: string): boolean {
+  const key = heading
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z]/g, "");
+  return key === "done" || key === "completed" || key === "complete";
 }
 
 export function normalizePriority(

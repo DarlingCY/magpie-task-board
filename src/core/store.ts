@@ -13,7 +13,13 @@ import {
 
   type TaskStatus,
 } from "./types.ts";
-import { BOARD_FILE_NAME, createEmptyBoard, parseBoard, serializeBoard } from "./markdown.ts";
+import {
+  BOARD_FILE_NAME,
+  createEmptyBoard,
+  hasLegacyDoneSection,
+  parseBoard,
+  serializeBoard,
+} from "./markdown.ts";
 import { commentIdFor, oneLine } from "./ids.ts";
 
 const LOCK_NAME = ".taskboard.lock";
@@ -77,6 +83,23 @@ export class BoardStore {
       const board = createEmptyBoard(title);
       await this.#writeAtomic(serializeBoard(board));
       return board;
+    });
+  }
+
+  /**
+   * Removes the retired Done section and its tasks from an existing board.
+   * The file is rewritten atomically only when that legacy section is present,
+   * so repeat runs are no-ops.
+   */
+  async migrateLegacyStatuses(): Promise<boolean> {
+    const text = await this.#readRaw();
+    if (text === null || !hasLegacyDoneSection(text)) return false;
+    return this.#withLock(async () => {
+      const current = await this.#readRaw();
+      if (current === null || !hasLegacyDoneSection(current)) return false;
+      const board = parseBoard(current, { now: this.#now() });
+      await this.#writeAtomic(serializeBoard(board));
+      return true;
     });
   }
 

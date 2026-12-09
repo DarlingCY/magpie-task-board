@@ -7,7 +7,7 @@ import { resolve as resolve3 } from "node:path";
 var package_default = {
   name: "magpie-task-board",
   version: "0.1.0",
-  description: "Project-local TaskBoard.md task board with a Magpie sidebar page, To Do / In Progress / Done columns, comments, and an MCP server registered by the Library plugin",
+  description: "Project-local TaskBoard.md task board with a Magpie sidebar page, Awaiting Confirmation / To Do / In Progress columns, comments, and an MCP server registered by the Library plugin",
   type: "module",
   main: "./index.mjs",
   license: "MIT",
@@ -85,11 +85,11 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 
 // src/core/types.ts
-var TASK_STATUSES = ["todo", "in-progress", "done"];
+var TASK_STATUSES = ["confirm", "todo", "in-progress"];
 var STATUS_LABELS = {
+  confirm: "Awaiting Confirmation",
   todo: "To Do",
-  "in-progress": "In Progress",
-  done: "Done"
+  "in-progress": "In Progress"
 };
 var PRIORITIES = ["none", "low", "medium", "high"];
 
@@ -108,7 +108,7 @@ function isTaskPriority(value) {
   return typeof value === "string" && PRIORITIES.includes(value);
 }
 function emptyCounts() {
-  return { todo: 0, "in-progress": 0, done: 0, total: 0 };
+  return { confirm: 0, todo: 0, "in-progress": 0, total: 0 };
 }
 function countTasks(tasks) {
   const counts = emptyCounts();
@@ -144,15 +144,22 @@ ${createdAt}
 ${body}`)}`;
 }
 function normalizeStatusHeading(heading) {
+  if (heading.replace(/\s+/g, "") === "待确认")
+    return "confirm";
   const key = heading.trim().toLowerCase().replace(/[^a-z]/g, "");
   if (key === "todo" || key === "todos" || key === "backlog")
     return "todo";
   if (key === "inprogress" || key === "doing" || key === "wip") {
     return "in-progress";
   }
-  if (key === "done" || key === "completed" || key === "complete")
-    return "done";
+  if (key === "confirm" || key === "awaitingconfirmation" || key === "needsconfirmation" || key === "pendingconfirmation") {
+    return "confirm";
+  }
   return null;
+}
+function isLegacyDoneHeading(heading) {
+  const key = heading.trim().toLowerCase().replace(/[^a-z]/g, "");
+  return key === "done" || key === "completed" || key === "complete";
 }
 function normalizePriority(value) {
   const key = value.trim().toLowerCase();
@@ -195,6 +202,16 @@ function parseBoardTitle(source) {
   }
   return null;
 }
+function hasLegacyDoneSection(source) {
+  for (const line of source.replace(/^\uFEFF/, "").replace(/\r\n?/g, `
+`).split(`
+`)) {
+    const match = /^##\s+(.+?)\s*$/.exec(line);
+    if (match?.[1] && isLegacyDoneHeading(match[1]))
+      return true;
+  }
+  return false;
+}
 function parseBoard(source, options = {}) {
   const now = options.now ?? new Date().toISOString();
   const lines = source.replace(/^\uFEFF/, "").replace(/\r\n?/g, `
@@ -206,6 +223,7 @@ function parseBoard(source, options = {}) {
   let column = null;
   let current = null;
   let sawColumn = false;
+  let skipping = false;
   const finishTask = () => {
     if (!current)
       return;
@@ -218,13 +236,13 @@ function parseBoard(source, options = {}) {
     const h3 = /^###\s+(.+?)\s*$/.exec(line);
     const h4 = /^####\s+(.+?)\s*$/.exec(line);
     if (h1) {
-      if (!sawColumn && !current && title === null) {
+      if (!skipping && !sawColumn && !current && title === null) {
         title = h1[1].trim();
         continue;
       }
       if (current)
         current.body.push(line);
-      else
+      else if (!skipping)
         intro.push(line);
       continue;
     }
@@ -234,14 +252,16 @@ function parseBoard(source, options = {}) {
       if (status) {
         column = status;
         sawColumn = true;
-      } else if (sawColumn) {
-        intro.push(line);
+        skipping = false;
+      } else if (skipping || sawColumn || isLegacyDoneHeading(h2[1])) {
+        column = null;
+        skipping = true;
       } else {
         intro.push(line);
       }
       continue;
     }
-    if (h3 && sawColumn) {
+    if (h3 && sawColumn && !skipping) {
       finishTask();
       current = {
         title: h3[1].trim(),
@@ -253,6 +273,8 @@ function parseBoard(source, options = {}) {
       };
       continue;
     }
+    if (skipping)
+      continue;
     if (!current) {
       intro.push(line);
       continue;
@@ -499,6 +521,19 @@ class BoardStore {
       const board = createEmptyBoard(title);
       await this.#writeAtomic(serializeBoard(board));
       return board;
+    });
+  }
+  async migrateLegacyStatuses() {
+    const text = await this.#readRaw();
+    if (text === null || !hasLegacyDoneSection(text))
+      return false;
+    return this.#withLock(async () => {
+      const current = await this.#readRaw();
+      if (current === null || !hasLegacyDoneSection(current))
+        return false;
+      const board = parseBoard(current, { now: this.#now() });
+      await this.#writeAtomic(serializeBoard(board));
+      return true;
     });
   }
   async createTask(input) {
@@ -787,7 +822,9 @@ class ProjectRegistry {
     const target = resolve2(value);
     const existing = this.#byDirectory(target);
     const store = new BoardStore(existing?.directory ?? target);
-    if (!await store.exists()) {
+    if (await store.exists()) {
+      await store.migrateLegacyStatuses();
+    } else {
       await store.init(name?.trim() || basename2(store.directory));
     }
     if (existing)
@@ -1058,6 +1095,15 @@ class TaskBoardService {
   addProject(directory, name) {
     return this.projects.add(directory, name);
   }
+  async migrateLegacyBoards() {
+    let migrated = 0;
+    for (const project of await this.projects.list()) {
+      const store = new BoardStore(project.directory, this.#now ? { now: this.#now } : {});
+      if (await store.migrateLegacyStatuses())
+        migrated += 1;
+    }
+    return migrated;
+  }
   async removeProject(reference) {
     await this.projects.remove(reference);
   }
@@ -1260,7 +1306,7 @@ function createTools(service) {
     {
       name: "get_board",
       title: "Read a board",
-      description: "Read one project's board with tasks grouped into To Do, In Progress, and Done, including comments.",
+      description: "Read one project's board with tasks grouped into Awaiting Confirmation, To Do, and In Progress, including comments.",
       inputSchema: {
         type: "object",
         properties: { project: PROJECT_SCHEMA },
@@ -1541,6 +1587,7 @@ function createMcpHandler(options) {
   return (message) => protocol.handle(message);
 }
 async function runMcpServer(options, io = { input: process.stdin, output: process.stdout }) {
+  await options.service.migrateLegacyBoards();
   const handle = createMcpHandler(options);
   const finished = Promise.withResolvers();
   const send = (message) => {
@@ -1686,6 +1733,7 @@ async function startBoardServer(options) {
     projects: options.projects,
     defaultProject: options.defaultProject
   });
+  await service.migrateLegacyBoards();
   let actualPort = 0;
   const mcpHttp = createMcpHttpHandler({ service });
   const loopbackHost = (host) => host === `127.0.0.1:${actualPort}` || host === `localhost:${actualPort}` || host === `[::1]:${actualPort}`;
@@ -2163,7 +2211,7 @@ async function list(args) {
   }
   for (const project of projects) {
     const counts = project.counts;
-    console.log(`${project.id.padEnd(28)} ${project.name}  ` + `[${counts.todo}/${counts["in-progress"]}/${counts.done}]`);
+    console.log(`${project.id.padEnd(28)} ${project.name}  ` + `[${counts.confirm}/${counts.todo}/${counts["in-progress"]}]`);
   }
 }
 async function addProject(args) {

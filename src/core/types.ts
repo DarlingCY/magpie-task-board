@@ -1,11 +1,11 @@
-export const TASK_STATUSES = ["todo", "in-progress", "done"] as const;
+export const TASK_STATUSES = ["confirm", "todo", "in-progress"] as const;
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 export const STATUS_LABELS: Record<TaskStatus, string> = {
+  confirm: "Awaiting Confirmation",
   todo: "To Do",
   "in-progress": "In Progress",
-  done: "Done",
 };
 
 export const PRIORITIES = ["none", "low", "medium", "high"] as const;
@@ -64,9 +64,9 @@ export interface AllTasksBoardView {
 }
 
 export interface ProjectCounts {
+  confirm: number;
   todo: number;
   "in-progress": number;
-  done: number;
   total: number;
 }
 
@@ -125,7 +125,7 @@ export function isTaskPriority(value: unknown): value is TaskPriority {
 }
 
 export function emptyCounts(): ProjectCounts {
-  return { todo: 0, "in-progress": 0, done: 0, total: 0 };
+  return { confirm: 0, todo: 0, "in-progress": 0, total: 0 };
 }
 
 export function countTasks(tasks: Task[]): ProjectCounts {

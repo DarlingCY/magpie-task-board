@@ -26,6 +26,7 @@ export async function runMcpServer(
   options: McpServerOptions,
   io: McpIo = { input: process.stdin, output: process.stdout },
 ): Promise<void> {
+  await options.service.migrateLegacyBoards();
   const handle = createMcpHandler(options);
   const finished = Promise.withResolvers<void>();
   const send = (message: RpcResponse) => {

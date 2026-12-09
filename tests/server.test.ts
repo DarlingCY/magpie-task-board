@@ -156,9 +156,9 @@ describe("HTTP board UI server", () => {
     const moved = await request<Task>(
       server,
       `/api/tasks/${task.id}/move?project=website`,
-      { method: "POST", body: { status: "done", position: 0 } },
+      { method: "POST", body: { status: "confirm", position: 0 } },
     );
-    expect(moved.data.status).toBe("done");
+    expect(moved.data.status).toBe("confirm");
 
     const comment = await request<Comment>(
       server,
@@ -172,8 +172,13 @@ describe("HTTP board UI server", () => {
       "/api/board?project=website",
     );
     expect(board.data.exists).toBe(true);
-    expect(board.data.columns[2]!.tasks[0]!.comments).toHaveLength(1);
-    expect(board.data.project.counts.done).toBe(1);
+    expect(board.data.columns[0]!.tasks[0]!.comments).toHaveLength(1);
+    expect(board.data.columns.map((column) => column.label)).toEqual([
+      "Awaiting Confirmation",
+      "To Do",
+      "In Progress",
+    ]);
+    expect(board.data.project.counts.confirm).toBe(1);
     expect(
       await Bun.file(join(website, "TaskBoard.md")).text(),
     ).toContain("Ready for review");
@@ -193,7 +198,7 @@ describe("HTTP board UI server", () => {
     expect(removedTask.data.deleted).toBe(true);
 
     const after = await request<BoardView>(server, "/api/board?project=website");
-    expect(after.data.columns[2]!.tasks).toEqual([]);
+    expect(after.data.columns[0]!.tasks).toEqual([]);
 
     const removed = await request<{ removed: boolean }>(
       server,
@@ -262,7 +267,7 @@ describe("HTTP board UI server", () => {
     });
     await request(server, "/api/tasks?project=site", {
       method: "POST",
-      body: { title: "Site task", status: "done" },
+      body: { title: "Site task", status: "confirm" },
     });
 
     const all = await request<AllTasksBoardView>(server, "/api/board?all=1");
@@ -270,18 +275,52 @@ describe("HTTP board UI server", () => {
     expect(all.data.title).toBe("所有任务");
     expect(all.data.exists).toBe(true);
     expect(all.data.columns.map((column) => column.status)).toEqual([
+      "confirm",
       "todo",
       "in-progress",
-      "done",
     ]);
     expect(
       all.data.columns.flatMap((column) =>
         column.tasks.map((task) => [task.title, task.projectId, task.projectName]),
       ),
     ).toEqual([
-      ["Root task", "root", "Root Board"],
       ["Site task", "site", "Site Board"],
+      ["Root task", "root", "Root Board"],
     ]);
+  });
+
+  test("drops a legacy Done section when the server starts", async () => {
+    const base = await tempDir();
+    dirs.push(base);
+    const folder = join(base, "legacy");
+    await mkdir(folder, { recursive: true });
+    await writeFile(
+      join(folder, "TaskBoard.md"),
+      "# Legacy\n\nIntro stays.\n\n## To Do\n\n### Keep\n- id: \`TASK-1\`\n\n## Done\n\n### Gone\n- id: \`TASK-2\`\n",
+      "utf8",
+    );
+    const projectsFile = join(base, "projects.json");
+    await writeFile(
+      projectsFile,
+      JSON.stringify({ projects: [{ id: "legacy", directory: folder }] }),
+      "utf8",
+    );
+
+    const server = await startBoardServer({ projectsFile, port: 0 });
+    servers.push(server);
+
+    const text = await Bun.file(join(folder, "TaskBoard.md")).text();
+    expect(text).not.toContain("## Done");
+    expect(text).not.toContain("Gone");
+    expect(text).toContain("Intro stays.");
+
+    const board = await request<BoardView>(server, "/api/board?project=legacy");
+    expect(board.data.columns.map((column) => column.status)).toEqual([
+      "confirm",
+      "todo",
+      "in-progress",
+    ]);
+    expect(board.data.columns[1]!.tasks.map((task) => task.id)).toEqual(["TASK-1"]);
   });
 
   test("reports validation, unknown projects and malformed requests", async () => {

@@ -1,8 +1,8 @@
 const ALL_TASKS = "*";
 const STATUS_LABELS = {
+  confirm: "待确认",
   todo: "待办",
   "in-progress": "进行中",
-  done: "已完成",
 };
 const PRIORITY_LABELS = { none: "无", low: "低", medium: "中", high: "高" };
 

@@ -66,6 +66,22 @@ export class TaskBoardService {
     return this.projects.add(directory, name);
   }
 
+  /**
+   * Drops the retired Done section from every registered board. Boards
+   * without that legacy heading are left untouched.
+   */
+  async migrateLegacyBoards(): Promise<number> {
+    let migrated = 0;
+    for (const project of await this.projects.list()) {
+      const store = new BoardStore(
+        project.directory,
+        this.#now ? { now: this.#now } : {},
+      );
+      if (await store.migrateLegacyStatuses()) migrated += 1;
+    }
+    return migrated;
+  }
+
   /** Unregisters a project without deleting its TaskBoard.md. */
   async removeProject(reference: string): Promise<void> {
     await this.projects.remove(reference);

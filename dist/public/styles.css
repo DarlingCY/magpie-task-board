@@ -428,13 +428,13 @@ code {
   border-radius: 50%;
 }
 
-.column[data-status="in-progress"] .column-dot {
-  border-color: var(--amber);
+.column[data-status="confirm"] .column-dot {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
-.column[data-status="done"] .column-dot {
-  border-color: var(--green);
-  background: var(--green);
+.column[data-status="in-progress"] .column-dot {
+  border-color: var(--amber);
 }
 
 .column-title {
@@ -906,13 +906,13 @@ code {
   border-radius: 50%;
 }
 
-.status-dot[data-status="in-progress"] {
-  border-color: var(--amber);
+.status-dot[data-status="confirm"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
-.status-dot[data-status="done"] {
-  border-color: var(--green);
-  background: var(--green);
+.status-dot[data-status="in-progress"] {
+  border-color: var(--amber);
 }
 
 input[type="text"],

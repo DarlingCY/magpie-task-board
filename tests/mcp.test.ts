@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createMcpHandler } from "../src/mcp/server.ts";
 import { LATEST_PROTOCOL_VERSION } from "../src/mcp/protocol.ts";
@@ -115,10 +116,10 @@ describe("MCP protocol", () => {
 
     const moved = await callTool(handler, "move_task", {
       taskId: task.id,
-      status: "done",
+      status: "confirm",
       position: 0,
     });
-    expect((moved.data as Task).status).toBe("done");
+    expect((moved.data as Task).status).toBe("confirm");
 
     const updated = await callTool(handler, "update_task", {
       taskId: task.id,
@@ -130,8 +131,8 @@ describe("MCP protocol", () => {
     const board = await callTool(handler, "get_board");
     const view = board.data as BoardView;
     expect(view.exists).toBe(true);
-    expect(view.columns[2]!.tasks[0]!.comments).toHaveLength(1);
-    expect(view.project.counts.done).toBe(1);
+    expect(view.columns[0]!.tasks[0]!.comments).toHaveLength(1);
+    expect(view.project.counts.confirm).toBe(1);
 
     const projects = await callTool(handler, "list_projects");
     const listed = projects.data as { projects: ProjectInfo[]; root?: unknown };
@@ -141,7 +142,7 @@ describe("MCP protocol", () => {
 
     await callTool(handler, "delete_comment", {
       taskId: task.id,
-      commentId: (await callTool(handler, "get_board")).data.columns[2].tasks[0]
+      commentId: (await callTool(handler, "get_board")).data.columns[0].tasks[0]
         .comments[0].id,
     });
     const deleted = await callTool(handler, "delete_task", { taskId: task.id });
@@ -199,7 +200,7 @@ describe("MCP protocol", () => {
     const byName = await callTool(handler, "get_board", { project: "Alpha" });
     const alpha = byName.data as BoardView;
     expect(alpha.project.id).toBe("alpha");
-    expect(alpha.columns[0]!.tasks).toHaveLength(1);
+    expect(alpha.columns[1]!.tasks).toHaveLength(1);
 
     const missing = await callTool(handler, "create_project", { name: "No dir" });
     expect(missing.isError).toBe(true);
@@ -259,6 +260,31 @@ describe("MCP stdio transport", () => {
     expect(await Bun.file(join(root, "TaskBoard.md")).text()).toContain(
       "### Over stdio",
     );
+  }, 15_000);
+
+  test("drops a legacy Done section before serving", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    await writeFile(
+      join(root, "TaskBoard.md"),
+      "# Legacy\n\n## To Do\n\n### Keep\n\n## Done\n\n### Gone\n",
+      "utf8",
+    );
+    const script = join(import.meta.dir, "..", "src", "mcp", "bin.ts");
+    const child = Bun.spawn(["bun", script, root], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    child.stdin.end();
+    expect(await new Response(child.stderr).text()).toBe("");
+    expect(await child.exited).toBe(0);
+    await new Response(child.stdout).text();
+
+    const text = await Bun.file(join(root, "TaskBoard.md")).text();
+    expect(text).not.toContain("## Done");
+    expect(text).not.toContain("Gone");
+    expect(text).toContain("### Keep");
   }, 15_000);
 
   test("answers unknown protocol versions with the latest", async () => {

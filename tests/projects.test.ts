@@ -30,7 +30,7 @@ describe("ProjectRegistry", () => {
     const store = new BoardStore(folder);
     await store.init("Stock Board");
     await store.createTask({ title: "One" });
-    await store.createTask({ title: "Two", status: "done" });
+    await store.createTask({ title: "Two", status: "confirm" });
 
     const project = await registry.add(folder);
     expect(project.id).toBe("stock-agent");
@@ -38,14 +38,39 @@ describe("ProjectRegistry", () => {
     expect(project.directory).toBe(folder);
     expect(project.boardPath).toBe(join(folder, "TaskBoard.md"));
     expect(project.counts).toEqual({
+      confirm: 1,
       todo: 1,
       "in-progress": 0,
-      done: 1,
       total: 2,
     });
 
     const projects = await registry.list();
     expect(projects.map((item) => item.id)).toEqual(["stock-agent"]);
+  });
+
+  test("migrates a legacy Done section when adding an existing board", async () => {
+    const { base, registry } = await makeRegistry();
+    const folder = join(base, "Legacy");
+    await mkdir(folder);
+    await writeFile(
+      join(folder, "TaskBoard.md"),
+      "# Legacy\n\nIntro.\n\n## To Do\n\n### Keep\n- id: \`TASK-1\`\n\n## Done\n\n### Drop\n- id: \`TASK-2\`\n",
+      "utf8",
+    );
+
+    const project = await registry.add(folder);
+    expect(project.counts).toEqual({
+      confirm: 0,
+      todo: 1,
+      "in-progress": 0,
+      total: 1,
+    });
+
+    const text = await Bun.file(join(folder, "TaskBoard.md")).text();
+    expect(text).not.toContain("## Done");
+    expect(text).not.toContain("Drop");
+    expect(text).toContain("### Keep");
+    expect(text).toContain("Intro.");
   });
 
   test("creates a missing folder and board, and add is idempotent", async () => {

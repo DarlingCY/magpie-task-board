@@ -66,7 +66,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "get_board",
       title: "Read a board",
       description:
-        "Read one project's board with tasks grouped into To Do, In Progress, and Done, including comments.",
+        "Read one project's board with tasks grouped into Awaiting Confirmation, To Do, and In Progress, including comments.",
       inputSchema: {
         type: "object",
         properties: { project: PROJECT_SCHEMA },

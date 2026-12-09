@@ -65,6 +65,8 @@ export async function startBoardServer(
     projects: options.projects,
     defaultProject: options.defaultProject,
   });
+
+  await service.migrateLegacyBoards();
   let actualPort = 0;
   const mcpHttp = createMcpHttpHandler({ service });
   const loopbackHost = (host: string | null) =>

@@ -1,7 +1,7 @@
 {
   "name": "magpie-task-board",
   "version": "0.1.0",
-  "description": "Project-local TaskBoard.md task board with To Do / In Progress / Done columns, comments, a web UI, and an MCP server that Magpie registers on import.",
+  "description": "Project-local TaskBoard.md task board with Awaiting Confirmation / To Do / In Progress columns, comments, a web UI, and an MCP server that Magpie registers on import.",
   "author": {
     "name": "DarlingCY",
     "url": "https://github.com/DarlingCY"
