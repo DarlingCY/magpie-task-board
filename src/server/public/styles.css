@@ -493,7 +493,6 @@ code {
 
 .card:hover {
   border-color: var(--line-2);
-  box-shadow: var(--shadow);
 }
 
 .card.dragging {
