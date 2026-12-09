@@ -139,52 +139,20 @@
           </button>
         </header>
         <div class="dialog-body">
-          <label class="field">
-            <span class="field-label">标题</span>
-            <input
-              id="task-title"
-              name="title"
-              type="text"
-              maxlength="300"
-              required
-              autocomplete="off"
-              placeholder="需要做什么？"
-            />
-          </label>
-          <div id="task-project-field" class="field" hidden>
-            <span class="field-label" id="task-project-label">项目</span>
-            <div class="select">
-              <button
-                class="select-trigger"
-                type="button"
-                aria-haspopup="listbox"
-                aria-expanded="false"
-                aria-labelledby="task-project-label"
-              >
-                <span class="select-value"></span>
-                <svg
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.6"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="m4 6 4 4 4-4" />
-                </svg>
-              </button>
-              <ul
-                class="select-list"
-                role="listbox"
-                aria-labelledby="task-project-label"
-                hidden
-              ></ul>
-              <select id="task-project" hidden></select>
-            </div>
-          </div>
-          <div class="field-row">
-            <div class="field">
+          <div class="title-row">
+            <label class="field">
+              <span class="field-label">标题</span>
+              <input
+                id="task-title"
+                name="title"
+                type="text"
+                maxlength="300"
+                required
+                autocomplete="off"
+                placeholder="需要做什么？"
+              />
+            </label>
+            <div class="field field-compact">
               <span class="field-label" id="task-status-label">状态</span>
               <div class="select">
                 <button
@@ -220,7 +188,7 @@
                 </select>
               </div>
             </div>
-            <div class="field">
+            <div class="field field-compact">
               <span class="field-label" id="task-priority-label">优先级</span>
               <div class="select">
                 <button
@@ -256,6 +224,38 @@
                   <option value="high">高</option>
                 </select>
               </div>
+            </div>
+          </div>
+          <div id="task-project-field" class="field" hidden>
+            <span class="field-label" id="task-project-label">项目</span>
+            <div class="select">
+              <button
+                class="select-trigger"
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+                aria-labelledby="task-project-label"
+              >
+                <span class="select-value"></span>
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m4 6 4 4 4-4" />
+                </svg>
+              </button>
+              <ul
+                class="select-list"
+                role="listbox"
+                aria-labelledby="task-project-label"
+                hidden
+              ></ul>
+              <select id="task-project" hidden></select>
             </div>
           </div>
           <label class="field">

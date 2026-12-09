@@ -667,10 +667,11 @@ code {
   text-transform: none;
 }
 
-.field-row {
+.title-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) 104px 80px;
   gap: 12px;
+  align-items: end;
 }
 
 .select {
