@@ -2,7 +2,7 @@
 // package.json
 var package_default = {
   name: "magpie-task-board",
-  version: "0.1.0",
+  version: "0.1.1",
   description: "Project-local TaskBoard.md task board with a Magpie sidebar page, Awaiting Confirmation / To Do / In Progress columns, comments, and an MCP server registered by the Library plugin",
   type: "module",
   main: "./index.mjs",
