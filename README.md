@@ -29,9 +29,9 @@ no install-time hook, so each install is one command; both are covered below.
   following live theme changes. UI text is set in Inter for Latin and
   思源黑体 (Noto Sans SC) for Chinese, both bundled under the SIL OFL.
 - **A standalone web board** at `http://127.0.0.1:8787` for use outside Magpie.
-- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with eleven
-  tools: list and register projects, read a board, create/edit/delete tasks,
-  add/delete comments, and three intent tools (`start_task`,
+- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with ten tools:
+  list and register projects, read a board, create/edit/delete tasks, add
+  comments, and three intent tools (`start_task`,
   `request_confirmation`, `complete_task`) that move a task through the
   workflow for agents. A stdio entry remains for command-only clients.
 - **A Library plugin** whose import registers the MCP server in Magpie and
@@ -261,7 +261,6 @@ an error asking for one.
 | `create_task` | Add a task (`title`, `description`, `priority`); every new task starts in To Do, and there is no `status` argument |
 | `update_task` | Edit an existing task's title, description, or priority; there is no `status` argument |
 | `add_comment` | Append a comment to a task |
-| `delete_comment` | Remove one comment |
 | `delete_task` | Delete a task and its comments; use it when the user asks to drop a task |
 | `start_task` | Start work: To Do → In Progress (a no-op when already In Progress); a 待确认 task moves only with `userConfirmed: true`, after the user confirmed |
 | `request_confirmation` | Ask the human to decide: To Do/In Progress → 待确认; `question` is required and recorded as a comment |
@@ -271,7 +270,9 @@ The columns are `confirm` (待确认, the first column: a blocking gate that nee
 a human decision before work can continue), `todo` (待办), and `in-progress`
 (进行中). **Agents do not write those values.** The MCP surface is a state
 machine: agents say what they intend and the program performs the transition.
-`move_task` no longer exists, and `create_task`/`update_task` take no `status`.
+`move_task` no longer exists, `create_task`/`update_task` take no `status`, and
+`delete_comment` is not an agent tool: agents append comments, the user removes
+them on the board.
 
 | You want | Call | Result |
 | --- | --- | --- |

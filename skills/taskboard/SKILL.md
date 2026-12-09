@@ -42,17 +42,17 @@ a status:
 
 ## Tools
 
-The server has eleven tools: `list_projects`, `get_board`, `create_project`,
-`create_task`, `update_task`, `add_comment`, `delete_comment`, `delete_task`,
-and the three intent tools `start_task`, `request_confirmation`,
-`complete_task`.
+The server has ten tools: `list_projects`, `get_board`, `create_project`,
+`create_task`, `update_task`, `add_comment`, `delete_task`, and the three
+intent tools `start_task`, `request_confirmation`, `complete_task`.
 
 - Read: `get_board` returns the three columns (`confirm`, `todo`,
   `in-progress`) with ids, priority, descriptions, and comments.
 - Add: `create_task` (title required; a new task always lands in 待办).
 - Edit: `update_task` changes title, description, or priority, nothing else.
   Omitted fields stay unchanged.
-- Comments: `add_comment`, `delete_comment`.
+- Comments: `add_comment` (append-only for you; the user removes comments on
+  the board).
 - Remove: `delete_task` deletes the task and its comments. Use it when the user
   asks to drop a task; delivered work goes through `complete_task` instead.
 

@@ -1338,26 +1338,6 @@ function createTools(service) {
       handler: async (args) => service.addComment(readProjectReference(args.project), textArg(args, "taskId"), textArg(args, "body"))
     },
     {
-      name: "delete_comment",
-      title: "Delete a comment",
-      description: "Remove one comment from a task.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          project: PROJECT_SCHEMA,
-          taskId: TASK_ID_SCHEMA,
-          commentId: { type: "string" }
-        },
-        required: ["taskId", "commentId"],
-        additionalProperties: false
-      },
-      annotations: { destructiveHint: true, openWorldHint: false },
-      handler: async (args) => {
-        const comment = await service.deleteComment(readProjectReference(args.project), textArg(args, "taskId"), textArg(args, "commentId"));
-        return { deleted: true, comment };
-      }
-    },
-    {
       name: "start_task",
       title: "Start a task",
       description: "Enter work on a task: todo -> in-progress; calling it on an in-progress task returns it unchanged. From confirm it moves to in-progress ONLY with `userConfirmed: true`, set only after the user actually answered the pending question in the conversation or board — never move a task out of confirm on your own. " + CONFIRM_GATE_NOTE,
@@ -1585,7 +1565,7 @@ class McpProtocol {
             title: "Magpie Task Board",
             version: SERVER_VERSION
           },
-          instructions: "Task boards live in TaskBoard.md files. Statuses: `todo` (待办, queued), `in-progress` (进行中, work in flight), `confirm` (待确认, a gate for a human decision — never a done state). You never set a status directly: express intent and the server performs the transition. start_task: todo -> in-progress, an in-progress task is returned unchanged, confirm -> in-progress only with `userConfirmed: true` after the user actually confirmed. request_confirmation: todo/in-progress -> confirm; `question` is required and is recorded as a comment — put the concrete question or options the user must answer, and use it only when blocked on that decision. complete_task: in-progress -> the task is deleted (there is no Done column and completed work is not kept); it rejects a todo task (start it first) and a task in confirm (the user has not answered yet). A task in confirm is NOT locked: read it with get_board, comment on it with add_comment, and edit its fields with update_task; it leaves confirm only after the user's confirmation. Call list_projects, then create_task, update_task, add_comment, delete_comment, delete_task, start_task, request_confirmation or complete_task. Pass `project` to work on a project other than the server default."
+          instructions: "Task boards live in TaskBoard.md files. Statuses: `todo` (待办, queued), `in-progress` (进行中, work in flight), `confirm` (待确认, a gate for a human decision — never a done state). You never set a status directly: express intent and the server performs the transition. start_task: todo -> in-progress, an in-progress task is returned unchanged, confirm -> in-progress only with `userConfirmed: true` after the user actually confirmed. request_confirmation: todo/in-progress -> confirm; `question` is required and is recorded as a comment — put the concrete question or options the user must answer, and use it only when blocked on that decision. complete_task: in-progress -> the task is deleted (there is no Done column and completed work is not kept); it rejects a todo task (start it first) and a task in confirm (the user has not answered yet). A task in confirm is NOT locked: read it with get_board, comment on it with add_comment, and edit its fields with update_task; it leaves confirm only after the user's confirmation. Call list_projects, then create_task, update_task, add_comment, delete_task, start_task, request_confirmation or complete_task. Comments are append-only for you: the user removes them on the board. Pass `project` to work on a project other than the server default."
         };
       }
       case "ping":

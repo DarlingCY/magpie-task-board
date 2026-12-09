@@ -94,7 +94,6 @@ describe("MCP protocol", () => {
       "update_task",
       "delete_task",
       "add_comment",
-      "delete_comment",
       "start_task",
       "request_confirmation",
       "complete_task",
@@ -160,10 +159,19 @@ describe("MCP protocol", () => {
     expect(listed.projects).toHaveLength(1);
     expect(view.project.id).toBe(listed.projects[0]!.id);
 
-    await callTool(handler, "delete_comment", {
-      taskId: task.id,
-      commentId: (await boardTask(handler, task.id)).comments[0]!.id,
+    const removedComment = await handler({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: {
+        name: "delete_comment",
+        arguments: {
+          taskId: task.id,
+          commentId: (await boardTask(handler, task.id)).comments[0]!.id,
+        },
+      },
     });
+    expect(removedComment!.error?.code).toBe(-32602);
     const deleted = await callTool(handler, "delete_task", { taskId: task.id });
     expect(deleted.isError).toBe(false);
 

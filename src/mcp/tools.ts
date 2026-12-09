@@ -229,30 +229,6 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
         ),
     },
     {
-      name: "delete_comment",
-      title: "Delete a comment",
-      description: "Remove one comment from a task.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          project: PROJECT_SCHEMA,
-          taskId: TASK_ID_SCHEMA,
-          commentId: { type: "string" },
-        },
-        required: ["taskId", "commentId"],
-        additionalProperties: false,
-      },
-      annotations: { destructiveHint: true, openWorldHint: false },
-      handler: async (args) => {
-        const comment = await service.deleteComment(
-          readProjectReference(args.project),
-          textArg(args, "taskId"),
-          textArg(args, "commentId"),
-        );
-        return { deleted: true, comment };
-      },
-    },
-    {
       name: "start_task",
       title: "Start a task",
       description:
