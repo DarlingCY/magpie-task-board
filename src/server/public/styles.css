@@ -673,6 +673,131 @@ code {
   gap: 12px;
 }
 
+.select {
+  position: relative;
+}
+
+.select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.select-trigger:hover {
+  border-color: var(--faint);
+}
+
+.select-trigger[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+
+.select-trigger svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.select-trigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.select-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.select-list {
+  position: fixed;
+  z-index: 20;
+  margin: 0;
+  padding: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  list-style: none;
+}
+
+.select-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  color: var(--fg-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.select-option:hover,
+.select-option:focus-visible {
+  background: var(--pill);
+  color: var(--fg);
+  outline: none;
+}
+
+.select-option[aria-selected="true"] {
+  color: var(--fg);
+}
+
+.select-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-option .check {
+  flex: none;
+  color: var(--accent);
+  font-size: 12px;
+  visibility: hidden;
+}
+
+.select-option[aria-selected="true"] .check {
+  visibility: visible;
+}
+
+.select .priority-chip {
+  flex: none;
+  font-size: 13px;
+}
+
+.status-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--faint);
+  border-radius: 50%;
+}
+
+.status-dot[data-status="in-progress"] {
+  border-color: var(--amber);
+}
+
+.status-dot[data-status="done"] {
+  border-color: var(--green);
+  background: var(--green);
+}
+
 input[type="text"],
 select,
 textarea {

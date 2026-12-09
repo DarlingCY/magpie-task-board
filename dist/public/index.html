@@ -151,28 +151,112 @@
               placeholder="需要做什么？"
             />
           </label>
-          <label id="task-project-field" class="field" hidden>
-            <span class="field-label">项目</span>
-            <select id="task-project"></select>
-          </label>
+          <div id="task-project-field" class="field" hidden>
+            <span class="field-label" id="task-project-label">项目</span>
+            <div class="select">
+              <button
+                class="select-trigger"
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+                aria-labelledby="task-project-label"
+              >
+                <span class="select-value"></span>
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m4 6 4 4 4-4" />
+                </svg>
+              </button>
+              <ul
+                class="select-list"
+                role="listbox"
+                aria-labelledby="task-project-label"
+                hidden
+              ></ul>
+              <select id="task-project" hidden></select>
+            </div>
+          </div>
           <div class="field-row">
-            <label class="field">
-              <span class="field-label">状态</span>
-              <select id="task-status">
-                <option value="todo">待办</option>
-                <option value="in-progress">进行中</option>
-                <option value="done">已完成</option>
-              </select>
-            </label>
-            <label class="field">
-              <span class="field-label">优先级</span>
-              <select id="task-priority">
-                <option value="none">无</option>
-                <option value="low">低</option>
-                <option value="medium">中</option>
-                <option value="high">高</option>
-              </select>
-            </label>
+            <div class="field">
+              <span class="field-label" id="task-status-label">状态</span>
+              <div class="select">
+                <button
+                  class="select-trigger"
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
+                  aria-labelledby="task-status-label"
+                >
+                  <span class="select-value"></span>
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="m4 6 4 4 4-4" />
+                  </svg>
+                </button>
+                <ul
+                  class="select-list"
+                  role="listbox"
+                  aria-labelledby="task-status-label"
+                  hidden
+                ></ul>
+                <select id="task-status" hidden>
+                  <option value="todo">待办</option>
+                  <option value="in-progress">进行中</option>
+                  <option value="done">已完成</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <span class="field-label" id="task-priority-label">优先级</span>
+              <div class="select">
+                <button
+                  class="select-trigger"
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
+                  aria-labelledby="task-priority-label"
+                >
+                  <span class="select-value"></span>
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="m4 6 4 4 4-4" />
+                  </svg>
+                </button>
+                <ul
+                  class="select-list"
+                  role="listbox"
+                  aria-labelledby="task-priority-label"
+                  hidden
+                ></ul>
+                <select id="task-priority" hidden>
+                  <option value="none">无</option>
+                  <option value="low">低</option>
+                  <option value="medium">中</option>
+                  <option value="high">高</option>
+                </select>
+              </div>
+            </div>
           </div>
           <label class="field">
             <span class="field-label">描述</span>

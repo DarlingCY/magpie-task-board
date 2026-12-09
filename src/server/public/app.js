@@ -395,6 +395,158 @@ function findTask(taskId, projectId = state.selected) {
   return null;
 }
 
+const selectWidgets = [];
+
+function selectDecoration(selectId, value) {
+  if (selectId === "task-priority") {
+    const chip = document.createElement("span");
+    chip.className = "priority-chip";
+    chip.dataset.priority = value;
+    for (let index = 0; index < 3; index += 1) {
+      chip.append(document.createElement("i"));
+    }
+    return chip;
+  }
+  if (selectId === "task-status") {
+    const dot = document.createElement("span");
+    dot.className = "status-dot";
+    dot.dataset.status = value;
+    return dot;
+  }
+  return null;
+}
+
+function selectLabel(text) {
+  const label = document.createElement("span");
+  label.className = "select-option-label";
+  label.textContent = text;
+  return label;
+}
+
+function renderSelect(widget) {
+  widget.list.replaceChildren(
+    ...[...widget.select.options].map((option) => {
+      const item = document.createElement("li");
+      item.className = "select-option";
+      item.tabIndex = -1;
+      item.dataset.value = option.value;
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", String(option.value === widget.select.value));
+      const check = document.createElement("span");
+      check.className = "check";
+      check.setAttribute("aria-hidden", "true");
+      check.textContent = "✓";
+      const decoration = selectDecoration(widget.select.id, option.value);
+      if (decoration) item.append(decoration);
+      item.append(selectLabel(option.textContent), check);
+      return item;
+    }),
+  );
+  const selected = widget.select.selectedOptions[0];
+  widget.value.replaceChildren(
+    ...(selected
+      ? [
+          selectDecoration(widget.select.id, selected.value),
+          selectLabel(selected.textContent),
+        ].filter((node) => node !== null)
+      : []),
+  );
+}
+
+function syncSelects() {
+  for (const widget of selectWidgets) renderSelect(widget);
+}
+
+function openSelect(widget) {
+  closeAllSelects();
+  renderSelect(widget);
+  widget.list.hidden = false;
+  const rect = widget.trigger.getBoundingClientRect();
+  widget.list.style.width = `${rect.width}px`;
+  widget.list.style.left = `${rect.left}px`;
+  let top = rect.bottom + 4;
+  const height = widget.list.scrollHeight;
+  if (top + height > window.innerHeight - 8 && rect.top - height - 4 > 8) {
+    top = rect.top - height - 4;
+  }
+  widget.list.style.top = `${top}px`;
+  widget.open = true;
+  widget.trigger.setAttribute("aria-expanded", "true");
+  const active =
+    widget.list.querySelector('.select-option[aria-selected="true"]') ??
+    widget.list.querySelector(".select-option");
+  active?.focus();
+}
+
+function closeSelect(widget, refocus = false) {
+  if (!widget.open) return;
+  widget.open = false;
+  widget.list.hidden = true;
+  widget.trigger.setAttribute("aria-expanded", "false");
+  if (refocus) widget.trigger.focus();
+}
+
+function closeAllSelects() {
+  for (const widget of selectWidgets) closeSelect(widget);
+}
+
+function chooseSelectOption(widget, option) {
+  widget.select.value = option.dataset.value;
+  renderSelect(widget);
+  closeSelect(widget, true);
+}
+
+function focusSelectOption(widget, delta) {
+  const options = [...widget.list.querySelectorAll(".select-option")];
+  if (options.length === 0) return;
+  const index = options.indexOf(document.activeElement);
+  const next =
+    index < 0
+      ? delta < 0
+        ? options.length - 1
+        : 0
+      : (index + delta + options.length) % options.length;
+  options[next].focus();
+}
+
+function setupSelect(wrapper) {
+  const widget = {
+    wrapper,
+    select: wrapper.querySelector("select"),
+    trigger: wrapper.querySelector(".select-trigger"),
+    value: wrapper.querySelector(".select-value"),
+    list: wrapper.querySelector(".select-list"),
+    open: false,
+  };
+  selectWidgets.push(widget);
+  widget.trigger.addEventListener("click", () => {
+    if (widget.open) closeSelect(widget, true);
+    else openSelect(widget);
+  });
+  widget.trigger.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      openSelect(widget);
+    }
+  });
+  widget.list.addEventListener("click", (event) => {
+    const option = event.target.closest(".select-option");
+    if (option) chooseSelectOption(widget, option);
+  });
+  widget.list.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      focusSelectOption(widget, event.key === "ArrowDown" ? 1 : -1);
+    } else if (event.key === "Enter" || event.key === " ") {
+      const option = event.target.closest(".select-option");
+      if (!option) return;
+      event.preventDefault();
+      chooseSelectOption(widget, option);
+    }
+  });
+  renderSelect(widget);
+}
+
 function openTaskDialog(task, defaultStatus = "todo") {
   const creating = !task;
   if (creating && state.selected === ALL_TASKS && state.projects.length === 0) {
@@ -432,6 +584,7 @@ function openTaskDialog(task, defaultStatus = "todo") {
   $("#comment-body").value = "";
   $("#comment-list").replaceChildren();
   if (task) renderComments(task);
+  syncSelects();
 
   const dialog = $("#task-dialog");
   if (!dialog.open) dialog.showModal();
@@ -722,6 +875,26 @@ async function createProject(event) {
 }
 
 function bindEvents() {
+  for (const wrapper of document.querySelectorAll(".select")) setupSelect(wrapper);
+  document.addEventListener("pointerdown", (event) => {
+    for (const widget of selectWidgets) {
+      if (widget.open && !widget.wrapper.contains(event.target)) closeSelect(widget);
+    }
+  });
+  window.addEventListener("resize", closeAllSelects);
+  $("#task-dialog .dialog-body").addEventListener("scroll", closeAllSelects);
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key !== "Escape") return;
+      const widget = selectWidgets.find((item) => item.open);
+      if (!widget) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeSelect(widget, true);
+    },
+    true,
+  );
   $("#settings").addEventListener("click", openWorkspaceDialog);
   $("#save-workspace").addEventListener("click", saveWorkspace);
   $("#save-project").addEventListener("click", createProject);
@@ -752,6 +925,7 @@ function bindEvents() {
     form.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || event.isComposing) return;
       if (event.target instanceof HTMLTextAreaElement) return;
+      if (event.target instanceof Element && event.target.closest(".select")) return;
       event.preventDefault();
       if (form.id === "task-form") saveTask(event);
       else if (form.id === "workspace-form") saveWorkspace(event);
@@ -785,6 +959,7 @@ function bindEvents() {
   $("#task-dialog").addEventListener("close", () => {
     state.editingTaskId = null;
     state.editingProject = null;
+    closeAllSelects();
   });
   document.addEventListener("keydown", (event) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
