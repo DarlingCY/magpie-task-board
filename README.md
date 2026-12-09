@@ -259,16 +259,20 @@ an error asking for one.
 | `create_project` | Register a folder (`directory` required, absolute; `name` optional; creates the folder and board if missing) |
 | `create_task` | Add a task (`title`, `description`, `status`, `priority`; status defaults to `todo`) |
 | `update_task` | Edit title/description/status/priority |
-| `move_task` | Move to a column (`confirm`, `todo`, `in-progress`), optionally at a zero-based position |
-| `delete_task` | Delete a task and its comments |
+| `move_task` | Move to a column (`confirm`, `todo`, `in-progress`), optionally at a zero-based position; `confirm` is a human-decision gate, not completed-work review |
+| `delete_task` | Delete a task and its comments; delivered tasks are removed (there is no Done column) |
 | `add_comment` | Append a comment to a task |
 | `delete_comment` | Remove one comment |
 
-Task `status` values are the column keys: `confirm` (待确认, the first column),
-`todo` (待办), and `in-progress` (进行中); new tasks default to `todo`. For
-example, `create_task` with
-`{"project":"stock","title":"Review the draft","status":"confirm"}`, then
-`move_task` with `{"taskId":"TASK-1","status":"in-progress"}`.
+Task `status` values are the column keys: `confirm` (待确认, the first column,
+a blocking gate that needs a human decision before work can continue), `todo`
+(待办), and `in-progress` (进行中); new tasks default to `todo`. `confirm` is
+not a "done, please review/sign off" state, and completed work is deleted
+rather than parked somewhere. For example, `create_task` with
+`{"project":"stock","title":"Confirm the launch date","status":"confirm"}`;
+after the user confirms, `move_task` with
+`{"taskId":"TASK-1","status":"todo"}`, and `delete_task` when the work is
+delivered.
 
 Invalid input and missing tasks come back as MCP tool results with
 `isError: true`, not as protocol errors, so an agent can read and correct them.
@@ -288,7 +292,7 @@ Optional intro notes stay above the first column.
 - created: 2026-12-08T05:36:07.859Z
 - updated: 2026-12-08T05:36:07.859Z
 
-Waiting on sign-off from marketing.
+Waiting on a human decision before work can continue.
 
 ## To Do
 

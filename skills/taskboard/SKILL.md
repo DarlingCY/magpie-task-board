@@ -31,20 +31,37 @@ file.
 - Edit: `update_task` changes title, description, priority, or status;
   `move_task` changes column and position.
 - Comments: `add_comment`, `delete_comment`.
-- Remove: `delete_task` deletes the task and its comments. Confirm with the user
-  before calling it.
+- Remove: `delete_task` deletes the task and its comments. Delivered tasks are
+  removed (the board keeps no Done column); ask before deleting a task that was
+  not completed or that the user may want to keep.
+
+## Status semantics (important)
+
+- `confirm` (待确认) is a **blocking gate**: the task cannot continue until a
+  human answers or approves something. An agent may move a task to `confirm`
+  only when it needs a human decision to proceed, and must put the concrete
+  question/options in a comment. It is never a "done, please review/sign off"
+  state.
+- Only the human's explicit confirmation lets a task leave `confirm`. Never move
+  a task out of `confirm` on your own; after the user confirms in the
+  conversation, move it to `todo` (queued) or `in-progress` (continuing now).
+- There is no Done column and completed data is not kept. When a task's work is
+  finished and delivered, add a short completion comment and delete the task
+  with `delete_task` — do not move it to `confirm` and do not leave it in
+  `in-progress`. Do not delete tasks the user still needs; ask if removal is
+  unclear.
+- Normal flow: `confirm` (human input needed) → `todo` (confirmed/queued) →
+  `in-progress` (being worked on) → removed when delivered.
 
 ## Conventions
 
 - Keep ids as written; never invent or rewrite `id`, `created`, or `updated`.
 - Columns are `confirm`, `todo`, and `in-progress`, in that order; the headings
   `## Awaiting Confirmation`, `## To Do`, and `## In Progress` are
-  authoritative. New tasks default to `todo`; `confirm` holds work waiting for
-  the user's sign-off.
+  authoritative. New tasks default to `todo`.
 - Do not hand-edit `#### Comments`; use the tools so ids and timestamps stay
   consistent.
-- Move work along the columns with `move_task` (`confirm` -> `todo` ->
-  `in-progress`) and add a short comment when the state changes.
+- Add a short comment when the state changes.
 - `TaskBoard.md` belongs to the project; keep edits scoped to the requested task
   and leave unrelated lines alone.
 - There is no Done column: a legacy `## Done` / `## Completed` section is

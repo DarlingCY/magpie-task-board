@@ -1307,7 +1307,7 @@ function createTools(service) {
     {
       name: "get_board",
       title: "Read a board",
-      description: "Read one project's board with tasks grouped into Awaiting Confirmation, To Do, and In Progress, including comments.",
+      description: "Read one project's board with tasks grouped into Awaiting Confirmation (blocked on a human decision), To Do, and In Progress, including comments.",
       inputSchema: {
         type: "object",
         properties: { project: PROJECT_SCHEMA },
@@ -1383,7 +1383,7 @@ function createTools(service) {
     {
       name: "move_task",
       title: "Move a task",
-      description: "Move a task to another column, optionally at a specific zero-based position.",
+      description: "Move a task to another column, optionally at a specific zero-based position. `confirm` is a blocking gate awaiting a human decision, not a completed-work state; move a task out of confirm only after the user confirms.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1407,7 +1407,7 @@ function createTools(service) {
     {
       name: "delete_task",
       title: "Delete a task",
-      description: "Permanently remove a task and its comments from the board.",
+      description: "Permanently remove a task and its comments from the board. Use it for delivered work (the board keeps no Done column) or when the user asks to remove a task.",
       inputSchema: {
         type: "object",
         properties: {
