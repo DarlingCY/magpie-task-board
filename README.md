@@ -257,9 +257,9 @@ an error asking for one.
 | `list_projects` | List projects and their task counts (`confirm`, `todo`, `in-progress`, `total`) |
 | `get_board` | Read one board grouped into the three columns (`confirm`, `todo`, `in-progress`), including comments |
 | `create_project` | Register a folder (`directory` required, absolute; `name` optional; creates the folder and board if missing) |
-| `create_task` | Add a task (`title`, `description`, `status`, `priority`; status defaults to `todo`) |
-| `update_task` | Edit title/description/status/priority |
-| `move_task` | Move to a column (`confirm`, `todo`, `in-progress`), optionally at a zero-based position; `confirm` is a human-decision gate, not completed-work review |
+| `create_task` | Add a task (`title`, `description`, `status`, `priority`; status defaults to `todo`; a `confirm` task needs `question`) |
+| `update_task` | Edit title/description/status/priority (moving into `confirm` needs `question`) |
+| `move_task` | Move to a column (`confirm`, `todo`, `in-progress`), optionally at a zero-based position; `confirm` is a human-decision gate, never completed-work review, and needs `question` |
 | `delete_task` | Delete a task and its comments; delivered tasks are removed (there is no Done column) |
 | `add_comment` | Append a comment to a task |
 | `delete_comment` | Remove one comment |
@@ -268,8 +268,11 @@ Task `status` values are the column keys: `confirm` (待确认, the first column
 a blocking gate that needs a human decision before work can continue), `todo`
 (待办), and `in-progress` (进行中); new tasks default to `todo`. `confirm` is
 not a "done, please review/sign off" state, and completed work is deleted
-rather than parked somewhere. For example, `create_task` with
-`{"project":"stock","title":"Confirm the launch date","status":"confirm"}`;
+rather than parked somewhere. MCP calls that place a task in `confirm`
+(`create_task`, `update_task`, `move_task`) must include `question` — the
+concrete decision the human has to make — or the call is rejected. For example,
+`create_task` with
+`{"project":"stock","title":"Confirm the launch date","status":"confirm","question":"Which date should we launch on?"}`;
 after the user confirms, `move_task` with
 `{"taskId":"TASK-1","status":"todo"}`, and `delete_task` when the work is
 delivered.

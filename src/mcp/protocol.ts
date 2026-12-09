@@ -121,7 +121,7 @@ export class McpProtocol {
             version: SERVER_VERSION,
           },
           instructions:
-            "Task boards live in TaskBoard.md files. Call list_projects, then create_task, update_task, move_task, add_comment or delete_task. Pass `project` to work on a project other than the server default.",
+            "Task boards live in TaskBoard.md files. Columns: `confirm` (待确认) is a gate for a human decision — only move a task there when you are blocked on a concrete question for the human, and pass `question`; never park finished work there. There is no Done column: when work is delivered, add a completion comment and delete the task with delete_task. `todo` is queued work, `in-progress` is work in flight. Call list_projects, then create_task, update_task, move_task, add_comment or delete_task. Pass `project` to work on a project other than the server default.",
         };
       }
       case "ping":

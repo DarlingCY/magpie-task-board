@@ -8,6 +8,7 @@ import {
   BoardError,
   PRIORITIES,
   TASK_STATUSES,
+  type Task,
   type TaskStatus,
 } from "../core/types.ts";
 
@@ -47,6 +48,35 @@ function optionalPosition(value: unknown): number | undefined {
     throw new BoardError("invalid", "position must be a number.");
   }
   return value;
+}
+
+const CONFIRM_QUESTION_SCHEMA = {
+  type: "string",
+  description:
+    "Required when the status is `confirm`: the concrete question or decision the human must answer before work can continue. Never use confirm for finished work.",
+};
+
+function confirmQuestion(args: Args, status: unknown): string | null {
+  if (status !== "confirm") return null;
+  const question = typeof args.question === "string" ? args.question.trim() : "";
+  if (!question) {
+    throw new BoardError(
+      "invalid",
+      "`confirm` is a gate for a human decision, not a completed-work state: pass `question` with the concrete question the human must answer, or keep the task in todo/in-progress. Delivered work must be deleted with delete_task (there is no Done column).",
+    );
+  }
+  return question;
+}
+
+async function withQuestionComment(
+  service: TaskBoardService,
+  project: string | undefined,
+  task: Task,
+  question: string | null,
+): Promise<Task> {
+  if (!question) return task;
+  const comment = await service.addComment(project, task.id, question);
+  return { ...task, comments: [...task.comments, comment] };
 }
 
 export function createTools(service: TaskBoardService): ToolDefinition[] {
@@ -108,7 +138,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
     {
       name: "create_task",
       title: "Create a task",
-      description: "Add a task to a board. New tasks default to the To Do column.",
+      description: "Add a task to a board. New tasks default to the To Do column. A task placed in `confirm` needs `question` (a human decision is pending).",
       inputSchema: {
         type: "object",
         properties: {
@@ -120,22 +150,25 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
           },
           status: { type: "string", enum: [...TASK_STATUSES] },
           priority: { type: "string", enum: [...PRIORITIES] },
+          question: CONFIRM_QUESTION_SCHEMA,
         },
         required: ["title"],
         additionalProperties: false,
       },
       annotations: { destructiveHint: false, openWorldHint: false },
-      handler: async (args) =>
-        service.createTask(
-          readProjectReference(args.project),
-          readNewTaskInput(args),
-        ),
+      handler: async (args) => {
+        const project = readProjectReference(args.project);
+        const input = readNewTaskInput(args);
+        const question = confirmQuestion(args, input.status);
+        const task = await service.createTask(project, input);
+        return withQuestionComment(service, project, task, question);
+      },
     },
     {
       name: "update_task",
       title: "Update a task",
       description:
-        "Edit a task's title, description, status, or priority. Omitted fields stay unchanged.",
+        "Edit a task's title, description, status, or priority. Omitted fields stay unchanged. Moving a task into `confirm` needs `question`.",
       inputSchema: {
         type: "object",
         properties: {
@@ -145,23 +178,26 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
           description: { type: "string" },
           status: { type: "string", enum: [...TASK_STATUSES] },
           priority: { type: "string", enum: [...PRIORITIES] },
+          question: CONFIRM_QUESTION_SCHEMA,
         },
         required: ["taskId"],
         additionalProperties: false,
       },
       annotations: { destructiveHint: false, openWorldHint: false },
-      handler: async (args) =>
-        service.updateTask(
-          readProjectReference(args.project),
-          textArg(args, "taskId"),
-          readTaskPatch(args),
-        ),
+      handler: async (args) => {
+        const project = readProjectReference(args.project);
+        const taskId = textArg(args, "taskId");
+        const patch = readTaskPatch(args);
+        const question = confirmQuestion(args, patch.status);
+        const task = await service.updateTask(project, taskId, patch);
+        return withQuestionComment(service, project, task, question);
+      },
     },
     {
       name: "move_task",
       title: "Move a task",
       description:
-        "Move a task to another column, optionally at a specific zero-based position. `confirm` is a blocking gate awaiting a human decision, not a completed-work state; move a task out of confirm only after the user confirms.",
+        "Move a task to another column, optionally at a specific zero-based position. `confirm` is a blocking gate awaiting a human decision, not a completed-work state: moving there requires `question`, and leaving it needs the user's confirmation.",
       inputSchema: {
         type: "object",
         properties: {
@@ -169,6 +205,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
           taskId: { type: "string" },
           status: { type: "string", enum: [...TASK_STATUSES] },
           position: { type: "integer", minimum: 0 },
+          question: CONFIRM_QUESTION_SCHEMA,
         },
         required: ["taskId", "status"],
         additionalProperties: false,
@@ -179,12 +216,16 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
         if (typeof status !== "string" || !(TASK_STATUSES as readonly string[]).includes(status)) {
           throw new BoardError("invalid", `Unknown status: ${String(status)}`);
         }
-        return service.moveTask(
-          readProjectReference(args.project),
-          textArg(args, "taskId"),
+        const project = readProjectReference(args.project);
+        const taskId = textArg(args, "taskId");
+        const question = confirmQuestion(args, status);
+        const task = await service.moveTask(
+          project,
+          taskId,
           status as TaskStatus,
           optionalPosition(args.position),
         );
+        return withQuestionComment(service, project, task, question);
       },
     },
     {

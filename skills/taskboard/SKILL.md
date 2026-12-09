@@ -9,6 +9,18 @@ Each project keeps its tasks in `TaskBoard.md` at the project root. The
 `taskboard` MCP server reads and writes that file; the web board shows the same
 file.
 
+## The one rule to get right
+
+- Finished work is NEVER `confirm` (待确认). There is no Done column: when a
+  task is delivered, add a completion comment and delete it with `delete_task`.
+- `confirm` is only for a task that is **blocked on a human decision** before it
+  can continue. The tools require `question` for that move (the concrete
+  question the human must answer) and reject the call without it. If you cannot
+  write that question, the task does not belong in `confirm`.
+- Never put something in `confirm` because you are done with it, want a review,
+  or want the user to look at it. Leave the task where it is and tell the user in
+  the conversation.
+
 ## Find the board
 
 - `list_projects` returns the registered project folders and their task
@@ -35,13 +47,13 @@ file.
   removed (the board keeps no Done column); ask before deleting a task that was
   not completed or that the user may want to keep.
 
-## Status semantics (important)
+## Status semantics
 
 - `confirm` (待确认) is a **blocking gate**: the task cannot continue until a
   human answers or approves something. An agent may move a task to `confirm`
-  only when it needs a human decision to proceed, and must put the concrete
-  question/options in a comment. It is never a "done, please review/sign off"
-  state.
+  only when it needs a human decision to proceed, must pass `question` (the
+  decision to be made), and the tool adds it as a comment. It is never a "done,
+  please review/sign off" state.
 - Only the human's explicit confirmation lets a task leave `confirm`. Never move
   a task out of `confirm` on your own; after the user confirms in the
   conversation, move it to `todo` (queued) or `in-progress` (continuing now).

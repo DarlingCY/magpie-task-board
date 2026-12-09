@@ -118,6 +118,7 @@ describe("MCP protocol", () => {
       taskId: task.id,
       status: "confirm",
       position: 0,
+      question: "Which launch date should we ship on?",
     });
     expect((moved.data as Task).status).toBe("confirm");
 
@@ -131,7 +132,7 @@ describe("MCP protocol", () => {
     const board = await callTool(handler, "get_board");
     const view = board.data as BoardView;
     expect(view.exists).toBe(true);
-    expect(view.columns[0]!.tasks[0]!.comments).toHaveLength(1);
+    expect(view.columns[0]!.tasks[0]!.comments).toHaveLength(2);
     expect(view.project.counts.confirm).toBe(1);
 
     const projects = await callTool(handler, "list_projects");
@@ -158,6 +159,46 @@ describe("MCP protocol", () => {
       (empty!.result as { structuredContent?: unknown }).structuredContent,
     ).toBeUndefined();
     expect(await Bun.file(join(root, "TaskBoard.md")).text()).toContain("# ");
+  });
+
+  test("requires a human question before a task enters confirm", async () => {
+    const { handler } = await makeHandler();
+    const created = await callTool(handler, "create_task", {
+      title: "Needs a decision",
+    });
+    const task = created.data as Task;
+
+    const moved = await callTool(handler, "move_task", {
+      taskId: task.id,
+      status: "confirm",
+    });
+    expect(moved.isError).toBe(true);
+    expect(moved.text).toContain("human decision");
+
+    const createdConfirm = await callTool(handler, "create_task", {
+      title: "Ask first",
+      status: "confirm",
+    });
+    expect(createdConfirm.isError).toBe(true);
+
+    const updated = await callTool(handler, "update_task", {
+      taskId: task.id,
+      status: "confirm",
+    });
+    expect(updated.isError).toBe(true);
+
+    const withQuestion = await callTool(handler, "move_task", {
+      taskId: task.id,
+      status: "confirm",
+      question: "Should the button move to the header?",
+    });
+    expect(withQuestion.isError).toBe(false);
+    const view = (await callTool(handler, "get_board")).data as BoardView;
+    const stored = view.columns[0]!.tasks[0]!;
+    expect(stored.status).toBe("confirm");
+    expect(stored.comments.at(-1)!.body).toBe(
+      "Should the button move to the header?",
+    );
   });
 
   test("returns tool errors as content, not protocol errors", async () => {

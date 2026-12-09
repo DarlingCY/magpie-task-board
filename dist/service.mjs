@@ -1292,6 +1292,25 @@ function optionalPosition(value) {
   }
   return value;
 }
+var CONFIRM_QUESTION_SCHEMA = {
+  type: "string",
+  description: "Required when the status is `confirm`: the concrete question or decision the human must answer before work can continue. Never use confirm for finished work."
+};
+function confirmQuestion(args, status) {
+  if (status !== "confirm")
+    return null;
+  const question = typeof args.question === "string" ? args.question.trim() : "";
+  if (!question) {
+    throw new BoardError("invalid", "`confirm` is a gate for a human decision, not a completed-work state: pass `question` with the concrete question the human must answer, or keep the task in todo/in-progress. Delivered work must be deleted with delete_task (there is no Done column).");
+  }
+  return question;
+}
+async function withQuestionComment(service, project, task, question) {
+  if (!question)
+    return task;
+  const comment = await service.addComment(project, task.id, question);
+  return { ...task, comments: [...task.comments, comment] };
+}
 function createTools(service) {
   return [
     {
@@ -1341,7 +1360,7 @@ function createTools(service) {
     {
       name: "create_task",
       title: "Create a task",
-      description: "Add a task to a board. New tasks default to the To Do column.",
+      description: "Add a task to a board. New tasks default to the To Do column. A task placed in `confirm` needs `question` (a human decision is pending).",
       inputSchema: {
         type: "object",
         properties: {
@@ -1352,18 +1371,25 @@ function createTools(service) {
             description: "Optional Markdown description."
           },
           status: { type: "string", enum: [...TASK_STATUSES] },
-          priority: { type: "string", enum: [...PRIORITIES] }
+          priority: { type: "string", enum: [...PRIORITIES] },
+          question: CONFIRM_QUESTION_SCHEMA
         },
         required: ["title"],
         additionalProperties: false
       },
       annotations: { destructiveHint: false, openWorldHint: false },
-      handler: async (args) => service.createTask(readProjectReference(args.project), readNewTaskInput(args))
+      handler: async (args) => {
+        const project = readProjectReference(args.project);
+        const input = readNewTaskInput(args);
+        const question = confirmQuestion(args, input.status);
+        const task = await service.createTask(project, input);
+        return withQuestionComment(service, project, task, question);
+      }
     },
     {
       name: "update_task",
       title: "Update a task",
-      description: "Edit a task's title, description, status, or priority. Omitted fields stay unchanged.",
+      description: "Edit a task's title, description, status, or priority. Omitted fields stay unchanged. Moving a task into `confirm` needs `question`.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1372,25 +1398,34 @@ function createTools(service) {
           title: { type: "string" },
           description: { type: "string" },
           status: { type: "string", enum: [...TASK_STATUSES] },
-          priority: { type: "string", enum: [...PRIORITIES] }
+          priority: { type: "string", enum: [...PRIORITIES] },
+          question: CONFIRM_QUESTION_SCHEMA
         },
         required: ["taskId"],
         additionalProperties: false
       },
       annotations: { destructiveHint: false, openWorldHint: false },
-      handler: async (args) => service.updateTask(readProjectReference(args.project), textArg(args, "taskId"), readTaskPatch(args))
+      handler: async (args) => {
+        const project = readProjectReference(args.project);
+        const taskId = textArg(args, "taskId");
+        const patch = readTaskPatch(args);
+        const question = confirmQuestion(args, patch.status);
+        const task = await service.updateTask(project, taskId, patch);
+        return withQuestionComment(service, project, task, question);
+      }
     },
     {
       name: "move_task",
       title: "Move a task",
-      description: "Move a task to another column, optionally at a specific zero-based position. `confirm` is a blocking gate awaiting a human decision, not a completed-work state; move a task out of confirm only after the user confirms.",
+      description: "Move a task to another column, optionally at a specific zero-based position. `confirm` is a blocking gate awaiting a human decision, not a completed-work state: moving there requires `question`, and leaving it needs the user's confirmation.",
       inputSchema: {
         type: "object",
         properties: {
           project: PROJECT_SCHEMA,
           taskId: { type: "string" },
           status: { type: "string", enum: [...TASK_STATUSES] },
-          position: { type: "integer", minimum: 0 }
+          position: { type: "integer", minimum: 0 },
+          question: CONFIRM_QUESTION_SCHEMA
         },
         required: ["taskId", "status"],
         additionalProperties: false
@@ -1401,7 +1436,11 @@ function createTools(service) {
         if (typeof status !== "string" || !TASK_STATUSES.includes(status)) {
           throw new BoardError("invalid", `Unknown status: ${String(status)}`);
         }
-        return service.moveTask(readProjectReference(args.project), textArg(args, "taskId"), status, optionalPosition(args.position));
+        const project = readProjectReference(args.project);
+        const taskId = textArg(args, "taskId");
+        const question = confirmQuestion(args, status);
+        const task = await service.moveTask(project, taskId, status, optionalPosition(args.position));
+        return withQuestionComment(service, project, task, question);
       }
     },
     {
@@ -1541,7 +1580,7 @@ class McpProtocol {
             title: "Magpie Task Board",
             version: SERVER_VERSION
           },
-          instructions: "Task boards live in TaskBoard.md files. Call list_projects, then create_task, update_task, move_task, add_comment or delete_task. Pass `project` to work on a project other than the server default."
+          instructions: "Task boards live in TaskBoard.md files. Columns: `confirm` (待确认) is a gate for a human decision — only move a task there when you are blocked on a concrete question for the human, and pass `question`; never park finished work there. There is no Done column: when work is delivered, add a completion comment and delete the task with delete_task. `todo` is queued work, `in-progress` is work in flight. Call list_projects, then create_task, update_task, move_task, add_comment or delete_task. Pass `project` to work on a project other than the server default."
         };
       }
       case "ping":
