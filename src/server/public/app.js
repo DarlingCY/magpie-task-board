@@ -1126,7 +1126,6 @@ function bindEvents() {
     },
     true,
   );
-  $("#settings").addEventListener("click", openWorkspaceDialog);
   state.autoRefresh = storedAutoRefresh();
   $("#auto-refresh").setAttribute("aria-checked", String(state.autoRefresh));
   $("#refresh-board").addEventListener("click", () => {
