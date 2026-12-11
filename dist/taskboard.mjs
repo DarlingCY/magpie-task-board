@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // src/cli.ts
-import { spawn } from "node:child_process";
-import { resolve as resolve3 } from "node:path";
+import { spawn as spawn2 } from "node:child_process";
+import { resolve as resolve4 } from "node:path";
 // package.json
 var package_default = {
   name: "magpie-task-board",
@@ -1823,6 +1823,258 @@ function createMcpHttpHandler(options) {
   };
 }
 
+// src/server/picker.ts
+import { spawn } from "node:child_process";
+import { stat as stat4 } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname as dirname2, resolve as resolve3 } from "node:path";
+var activePick = null;
+async function pickDirectory(options = {}) {
+  if (activePick)
+    return activePick;
+  const run = runPlatformPicker(options).finally(() => {
+    if (activePick === run)
+      activePick = null;
+  });
+  activePick = run;
+  return run;
+}
+async function runPlatformPicker(options) {
+  const title = options.title?.trim() || "选择项目文件夹";
+  const initialDir = await resolveInitialDirectory(options.initialDirectory);
+  if (process.platform === "win32") {
+    return pickOnWindows(title, initialDir);
+  }
+  if (process.platform === "darwin") {
+    return pickOnMacOS(title, initialDir);
+  }
+  if (process.platform === "linux") {
+    return pickOnLinux(title, initialDir);
+  }
+  throw new BoardError("invalid", `Unsupported platform for folder picker: ${process.platform}`);
+}
+async function resolveInitialDirectory(input) {
+  const trimmed = input?.trim();
+  if (!trimmed)
+    return;
+  const candidate = resolve3(trimmed);
+  if (await isDirectory(candidate))
+    return candidate;
+  const parent = dirname2(candidate);
+  if (parent !== candidate && await isDirectory(parent))
+    return parent;
+  return;
+}
+async function isDirectory(path) {
+  try {
+    return (await stat4(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function buildWindowsPickerCSharp() {
+  return `
+using System;
+using System.Runtime.InteropServices;
+
+namespace TaskBoardPicker {
+  [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+  internal class DialogCoclass {}
+
+  [ComImport, Guid("D57C7288-D4AD-4768-BE02-9D969532D960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  internal interface IFolderPickerDialog {
+    [PreserveSig] int Show(IntPtr owner);
+    void SlotFileTypes();
+    void SlotFileTypeIndex();
+    void SlotGetFileTypeIndex();
+    void SlotAdvise();
+    void SlotUnadvise();
+    void SetOptions(uint flags);
+    void GetOptions(out uint flags);
+    void SetDefaultFolder(IShellFolderItem item);
+    void SetFolder(IShellFolderItem item);
+    void SlotGetFolder();
+    void SlotGetCurrentSelection();
+    void SlotSetFileName();
+    void SlotGetFileName();
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+    void SlotSetOkButtonLabel();
+    void SlotSetFileNameLabel();
+    void GetResult(out IShellFolderItem item);
+  }
+
+  [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  internal interface IShellFolderItem {
+    void SlotBindToHandler();
+    void SlotGetParent();
+    void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+  }
+
+  public static class NativePicker {
+    private const uint FosPickFolders = 0x00000020;
+    private const uint FosForceFileSystem = 0x00000040;
+    private const uint FosPathMustExist = 0x00000800;
+    private const uint SigdnFileSysPath = 0x80058000;
+    private const int HrCancelled = unchecked((int)0x800704C7);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetProcessDpiAwarenessContext(IntPtr value);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHCreateItemFromParsingName(
+      string path,
+      IntPtr pbc,
+      ref Guid riid,
+      [MarshalAs(UnmanagedType.Interface)] out IShellFolderItem item
+    );
+
+    public static string ChooseFolder(string title, string initialDir) {
+      try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch {}
+      var dlg = (IFolderPickerDialog)new DialogCoclass();
+      uint opts;
+      dlg.GetOptions(out opts);
+      dlg.SetOptions(opts | FosPickFolders | FosForceFileSystem | FosPathMustExist);
+      if (!string.IsNullOrEmpty(title)) dlg.SetTitle(title);
+      if (!string.IsNullOrEmpty(initialDir)) {
+        Guid iid = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE");
+        IShellFolderItem initialItem;
+        if (SHCreateItemFromParsingName(initialDir, IntPtr.Zero, ref iid, out initialItem) == 0 && initialItem != null) {
+          dlg.SetFolder(initialItem);
+        }
+      }
+      int hr = dlg.Show(GetForegroundWindow());
+      if (hr == HrCancelled) return null;
+      if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+      IShellFolderItem chosen;
+      dlg.GetResult(out chosen);
+      string path;
+      chosen.GetDisplayName(SigdnFileSysPath, out path);
+      return path;
+    }
+  }
+}`;
+}
+async function pickOnWindows(title, initialDir) {
+  const script = `
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$code = @'
+${buildWindowsPickerCSharp()}
+'@
+Add-Type -TypeDefinition $code
+$picked = [TaskBoardPicker.NativePicker]::ChooseFolder($env:TASKBOARD_PICKER_TITLE, $env:TASKBOARD_PICKER_DIR)
+if ($null -ne $picked -and $picked.Length -gt 0) {
+  [Console]::Out.Write($picked)
+}
+`;
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  const result = await spawnCommand("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", encoded], {
+    windowsHide: true,
+    env: {
+      ...process.env,
+      TASKBOARD_PICKER_TITLE: title,
+      TASKBOARD_PICKER_DIR: initialDir ?? ""
+    }
+  });
+  if (result.code !== 0) {
+    throw new BoardError("io", result.stderr.trim() || `文件夹选择器退出异常 (${result.code})`);
+  }
+  const chosen = result.stdout.trim();
+  return chosen ? resolve3(chosen) : null;
+}
+async function pickOnMacOS(title, initialDir) {
+  const script = [
+    "on run argv",
+    "set promptText to item 1 of argv",
+    "set startPath to item 2 of argv",
+    'if startPath is not "" then',
+    "set chosen to choose folder with prompt promptText default location (POSIX file startPath)",
+    "else",
+    "set chosen to choose folder with prompt promptText",
+    "end if",
+    "return POSIX path of chosen",
+    "end run"
+  ].join(`
+`);
+  const result = await spawnCommand("osascript", [
+    "-e",
+    script,
+    "--",
+    title,
+    initialDir ?? ""
+  ]);
+  if (result.code !== 0) {
+    if (result.stderr.includes("-128") || /user canceled/i.test(result.stderr)) {
+      return null;
+    }
+    throw new BoardError("io", result.stderr.trim() || `osascript exited with code ${result.code}`);
+  }
+  const chosen = result.stdout.trim();
+  return chosen ? resolve3(chosen) : null;
+}
+async function pickOnLinux(title, initialDir) {
+  const zenityArgs = ["--file-selection", "--directory", "--title", title];
+  if (initialDir) {
+    zenityArgs.push(`--filename=${initialDir.endsWith("/") ? initialDir : `${initialDir}/`}`);
+  }
+  try {
+    const zenity = await spawnCommand("zenity", zenityArgs);
+    if (zenity.code === 1)
+      return null;
+    if (zenity.code !== 0) {
+      throw new BoardError("io", zenity.stderr.trim() || `zenity exited with code ${zenity.code}`);
+    }
+    const chosen = zenity.stdout.trim();
+    return chosen ? resolve3(chosen) : null;
+  } catch (error) {
+    if (error?.code !== "ENOENT")
+      throw error;
+  }
+  try {
+    const kdialog = await spawnCommand("kdialog", [
+      "--getexistingdirectory",
+      initialDir ?? homedir(),
+      "--title",
+      title
+    ]);
+    if (kdialog.code === 1)
+      return null;
+    if (kdialog.code !== 0) {
+      throw new BoardError("io", kdialog.stderr.trim() || `kdialog exited with code ${kdialog.code}`);
+    }
+    const chosen = kdialog.stdout.trim();
+    return chosen ? resolve3(chosen) : null;
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      throw new BoardError("io", "未找到系统文件夹选择工具（zenity / kdialog），请手动输入路径。");
+    }
+    throw error;
+  }
+}
+function spawnCommand(command, args, options = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(command, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: options.windowsHide,
+      env: options.env
+    });
+    const stdout = [];
+    const stderr = [];
+    child.stdout.on("data", (chunk) => stdout.push(chunk));
+    child.stderr.on("data", (chunk) => stderr.push(chunk));
+    child.once("error", rejectPromise);
+    child.once("close", (code) => {
+      resolvePromise({
+        code: code ?? 1,
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: Buffer.concat(stderr).toString("utf8")
+      });
+    });
+  });
+}
+
 // src/server/app.ts
 var SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
@@ -1837,6 +2089,7 @@ async function startBoardServer(options) {
     workspaceFile: options.workspaceFile,
     projectsFile: options.projectsFile
   });
+  const picker = options.pickDirectory ?? pickDirectory;
   const assets = await loadAssets(options.version ?? "", options.token ?? "");
   const service = new TaskBoardService({
     projectsFile: options.projectsFile,
@@ -1876,7 +2129,7 @@ async function startBoardServer(options) {
     if (denial)
       return withCors(denial, origin);
     try {
-      const response = url.pathname.startsWith("/api/") ? await handleApi(request, url, service) : serveAsset(request, url, assets);
+      const response = url.pathname.startsWith("/api/") ? await handleApi(request, url, service, picker) : serveAsset(request, url, assets);
       if (options.token && (url.pathname === "/" || url.pathname === "/index.html")) {
         response.headers.append("set-cookie", `${SESSION_COOKIE}=${options.token}; HttpOnly; SameSite=Strict; Path=/`);
       }
@@ -2039,7 +2292,7 @@ function serveAsset(request, url, assets) {
     }
   });
 }
-async function handleApi(request, url, service) {
+async function handleApi(request, url, service, picker) {
   let segments;
   try {
     segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -2072,6 +2325,15 @@ async function handleApi(request, url, service) {
       }
       await service.removeProject(reference);
       return json({ removed: true });
+    }
+    if (segments[2] === "pick-directory" && segments.length === 3 && method === "POST") {
+      const body = await readJsonBody(request);
+      const initialDirectory = typeof body.directory === "string" && body.directory.trim() ? body.directory.trim() : undefined;
+      const directory = await picker({
+        initialDirectory,
+        title: "选择项目文件夹"
+      });
+      return json({ directory, cancelled: directory === null });
     }
     return methodNotAllowed();
   }
@@ -2233,13 +2495,13 @@ function numberFlag(flags, name, fallback) {
 }
 function projectsFileFlag(args) {
   const value = stringFlag(args.flags, "projects-file") ?? process.env.TASKBOARD_PROJECTS_FILE;
-  return value ? resolve3(value) : undefined;
+  return value ? resolve4(value) : undefined;
 }
 function defaultProjectFlag(args) {
   return stringFlag(args.flags, "project") ?? process.env.TASKBOARD_PROJECT;
 }
 function projectDir(args, fallback = process.cwd()) {
-  return resolve3(args.positional[0] ?? fallback);
+  return resolve4(args.positional[0] ?? fallback);
 }
 function serviceFor(args) {
   const projectsFile = projectsFileFlag(args);
@@ -2285,7 +2547,7 @@ function openBrowser(url) {
   const platform = process.platform;
   const [command, ...args] = platform === "win32" ? ["cmd", "/c", "start", "", url] : platform === "darwin" ? ["open", url] : ["xdg-open", url];
   try {
-    const child = spawn(command, args, { detached: true, stdio: "ignore" });
+    const child = spawn2(command, args, { detached: true, stdio: "ignore" });
     child.unref();
   } catch {
     console.error(`Could not open a browser. Open ${url} manually.`);
@@ -2330,7 +2592,7 @@ async function addProject(args) {
     throw new Error("Usage: taskboard add-project <dir> [--name <name>] [--projects-file <file>]");
   }
   const name = stringFlag(args.flags, "name");
-  const project = await registryService(args).addProject(resolve3(directory), name);
+  const project = await registryService(args).addProject(resolve4(directory), name);
   console.log(JSON.stringify(project, null, 2));
 }
 async function removeProject(args) {

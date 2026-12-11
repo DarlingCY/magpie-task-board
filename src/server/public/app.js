@@ -26,6 +26,7 @@ const TOKEN =
   document.querySelector('meta[name="taskboard-token"]')?.content ?? "";
 
 const toastState = { timer: null };
+const projectMenuState = { project: null, trigger: null };
 
 const AUTO_REFRESH_KEY = "taskboard.auto-refresh";
 const AUTO_REFRESH_MS = 15_000;
@@ -111,6 +112,7 @@ function updateAllTasksCount() {
 }
 
 function renderProjectOptions() {
+  closeProjectMenu();
   const list = $("#project-list");
   list.replaceChildren();
   if (state.projects.length === 0) {
@@ -124,10 +126,6 @@ function renderProjectOptions() {
 }
 
 function createProjectRow(project) {
-  const row = document.createElement("div");
-  row.className = "project-row";
-  row.dataset.projectId = project.id;
-
   const button = document.createElement("button");
   button.type = "button";
   button.className = "project";
@@ -149,19 +147,44 @@ function createProjectRow(project) {
   button.addEventListener("click", () => {
     selectProject(project.id).catch((error) => showToast(error.message, true));
   });
-
-  const remove = document.createElement("button");
-  remove.type = "button";
-  remove.className = "project-remove";
-  remove.title = "移除项目";
-  remove.setAttribute("aria-label", `移除项目 ${project.name}`);
-  remove.textContent = "×";
-  remove.addEventListener("click", () => {
-    removeProject(project).catch((error) => showToast(error.message, true));
+  button.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    let x = event.clientX;
+    let y = event.clientY;
+    if (x === 0 && y === 0) {
+      const rect = button.getBoundingClientRect();
+      x = rect.left + 12;
+      y = rect.bottom + 4;
+    }
+    openProjectMenu(project, button, x, y);
   });
 
-  row.append(button, remove);
-  return row;
+  return button;
+}
+
+function openProjectMenu(project, trigger, x, y) {
+  closeProjectMenu();
+  const menu = $("#project-menu");
+  projectMenuState.project = project;
+  projectMenuState.trigger = trigger;
+  trigger.classList.add("context-open");
+  menu.hidden = false;
+  const left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  $("#project-menu-delete").focus();
+}
+
+function closeProjectMenu(refocus = false) {
+  const menu = $("#project-menu");
+  if (menu.hidden) return;
+  menu.hidden = true;
+  projectMenuState.trigger?.classList.remove("context-open");
+  const trigger = projectMenuState.trigger;
+  projectMenuState.project = null;
+  projectMenuState.trigger = null;
+  if (refocus && trigger?.isConnected) trigger.focus();
 }
 
 function syncProjectSelection() {
@@ -1070,13 +1093,52 @@ async function removeProject(project) {
   }
 }
 
+function folderBasename(directory) {
+  const trimmed = String(directory ?? "").replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? "";
+}
+
 function openAddProjectDialog() {
   $("#project-directory").value = "";
   $("#project-name").value = "";
+  $("#project-name").placeholder = "stock";
   $("#project-error").hidden = true;
+  const browse = $("#browse-project");
+  browse.disabled = false;
+  browse.textContent = "选择文件夹";
   const dialog = $("#project-dialog");
   if (!dialog.open) dialog.showModal();
   $("#project-directory").focus();
+}
+
+async function pickProjectDirectory() {
+  const button = $("#browse-project");
+  const box = $("#project-error");
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = "选择中…";
+  box.hidden = true;
+  try {
+    const data = await api("/api/projects/pick-directory", {
+      method: "POST",
+      body: { directory: $("#project-directory").value.trim() },
+    });
+    if (!$("#project-dialog").open) return;
+    if (data?.directory) {
+      const input = $("#project-directory");
+      input.value = data.directory;
+      $("#project-name").placeholder = folderBasename(data.directory) || "stock";
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  } catch (error) {
+    box.textContent = error.message;
+    box.hidden = false;
+  } finally {
+    button.disabled = false;
+    button.textContent = "选择文件夹";
+  }
 }
 
 async function addProject(event) {
@@ -1121,13 +1183,26 @@ function bindEvents() {
     for (const widget of selectWidgets) {
       if (widget.open && !widget.wrapper.contains(event.target)) closeSelect(widget);
     }
+    const menu = $("#project-menu");
+    if (!menu.hidden && !menu.contains(event.target)) closeProjectMenu();
   });
-  window.addEventListener("resize", closeAllSelects);
+  window.addEventListener("resize", () => {
+    closeAllSelects();
+    closeProjectMenu();
+  });
+  window.addEventListener("blur", () => closeProjectMenu());
+  $("#project-list").addEventListener("scroll", () => closeProjectMenu());
   $("#task-dialog .dialog-body").addEventListener("scroll", closeAllSelects);
   document.addEventListener(
     "keydown",
     (event) => {
       if (event.key !== "Escape") return;
+      if (!$("#project-menu").hidden) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeProjectMenu(true);
+        return;
+      }
       const widget = selectWidgets.find((item) => item.open);
       if (!widget) return;
       event.preventDefault();
@@ -1136,6 +1211,27 @@ function bindEvents() {
     },
     true,
   );
+  $("#project-menu-delete").addEventListener("click", () => {
+    const project = projectMenuState.project;
+    closeProjectMenu();
+    if (!project) return;
+    removeProject(project).catch((error) => showToast(error.message, true));
+  });
+  $("#project-menu").addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const items = [...$("#project-menu").querySelectorAll(".context-menu-item")];
+    if (items.length === 0) return;
+    event.preventDefault();
+    const index = items.indexOf(document.activeElement);
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    const next =
+      index < 0
+        ? delta < 0
+          ? items.length - 1
+          : 0
+        : (index + delta + items.length) % items.length;
+    items[next].focus();
+  });
   state.autoRefresh = storedAutoRefresh();
   applyAutoRefreshState();
   $("#refresh-board").addEventListener("click", () => {
@@ -1163,6 +1259,7 @@ function bindEvents() {
   });
   $("#new-project").addEventListener("click", openAddProjectDialog);
   $("#empty-add-project").addEventListener("click", openAddProjectDialog);
+  $("#browse-project").addEventListener("click", pickProjectDirectory);
   $("#task-form").addEventListener("submit", saveTask);
   $("#delete-task").addEventListener("click", deleteCurrentTask);
   $("#add-comment").addEventListener("click", addComment);
@@ -1246,6 +1343,7 @@ setInterval(() => {
     !state.autoRefresh ||
     document.hidden ||
     state.dragId ||
+    !$("#project-menu").hidden ||
     document.querySelector("dialog[open]")
   ) {
     return;

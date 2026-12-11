@@ -130,6 +130,38 @@
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
+    <div
+      id="project-menu"
+      class="context-menu"
+      role="menu"
+      aria-label="项目操作"
+      hidden
+    >
+      <button
+        id="project-menu-delete"
+        class="context-menu-item danger"
+        type="button"
+        role="menuitem"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M3 6h18" />
+          <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+          <path d="M10 11v6" />
+          <path d="M14 11v6" />
+        </svg>
+        <span>删除项目</span>
+      </button>
+    </div>
+
     <template id="card-template">
       <article class="card" draggable="true" tabindex="0" role="button">
         <div class="card-top">
@@ -362,21 +394,26 @@
           </button>
         </header>
         <div class="dialog-body">
-          <label class="field">
-            <span class="field-label">文件夹</span>
-            <input
-              id="project-directory"
-              type="text"
-              required
-              spellcheck="false"
-              autocomplete="off"
-              placeholder="C:\Users\me\Projects\stock"
-            />
+          <div class="field">
+            <label class="field-label" for="project-directory">文件夹</label>
+            <div class="input-row">
+              <input
+                id="project-directory"
+                type="text"
+                required
+                spellcheck="false"
+                autocomplete="off"
+                placeholder="C:\Users\me\Projects\stock"
+              />
+              <button id="browse-project" class="btn" type="button">
+                选择文件夹
+              </button>
+            </div>
             <p class="hint">
-              项目文件夹的绝对路径。文件夹不存在时会自动创建；没有
+              可直接选择项目文件夹，或手动输入绝对路径。文件夹不存在时会自动创建；没有
               TaskBoard.md 时会自动生成。
             </p>
-          </label>
+          </div>
           <label class="field">
             <span class="field-label">
               名称 <span class="hint">可选</span>

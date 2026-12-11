@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BoardStore } from "../src/core/store.ts";
 import { startBoardServer, type BoardServer } from "../src/server/app.ts";
+import type { DirectoryPicker } from "../src/server/picker.ts";
 import type {
   AllTasksBoardView,
   BoardView,
@@ -22,6 +23,7 @@ async function makeServer(
     projects?: string[];
     projectsFile?: string;
     workspaceFile?: string;
+    pickDirectory?: DirectoryPicker;
   } = {},
 ) {
   const base = await tempDir();
@@ -33,6 +35,7 @@ async function makeServer(
     port: 0,
     token: options.token,
     version: options.version,
+    pickDirectory: options.pickDirectory,
   });
   servers.push(server);
   return { base, server };
@@ -81,11 +84,18 @@ describe("HTTP board UI server", () => {
     expect(page.headers.get("content-type")).toContain("text/html");
     expect(page.headers.get("content-security-policy")).toContain("default-src 'self'");
     expect(html).toContain('id="board"');
+    expect(html).toContain('id="project-menu"');
+    expect(html).toContain('id="project-menu-delete"');
+    expect(html).toContain('id="browse-project"');
     expect(html).toContain('src="/app.js"');
 
     const script = await fetch(`${server.url}/app.js`);
     expect(script.status).toBe(200);
-    expect(await script.text()).toContain("openTaskDialog");
+    const scriptText = await script.text();
+    expect(scriptText).toContain("openTaskDialog");
+    expect(scriptText).toContain("openProjectMenu");
+    expect(scriptText).toContain("/api/projects/pick-directory");
+    expect(scriptText).not.toContain("project-remove");
     const theme = await fetch(`${server.url}/theme.js`);
     expect(theme.status).toBe(200);
     expect(await theme.text()).toContain("dataset.theme");
@@ -478,5 +488,53 @@ describe("HTTP board UI server", () => {
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get("access-control-allow-origin")).toBe("null");
     expect(preflight.headers.get("access-control-allow-methods")).toContain("PATCH");
+  });
+
+  test("picks a project directory through the configured picker", async () => {
+    const calls: Array<{ initialDirectory?: string; title?: string }> = [];
+    let nextResult: string | null = "C:\\Users\\demo\\project";
+    const { server } = await makeServer({
+      pickDirectory: async (options) => {
+        calls.push(options ?? {});
+        return nextResult;
+      },
+    });
+
+    const picked = await request<{ directory: string | null; cancelled: boolean }>(
+      server,
+      "/api/projects/pick-directory",
+      { method: "POST", body: { directory: "C:\\initial" } },
+    );
+    expect(picked.status).toBe(200);
+    expect(picked.data).toEqual({
+      directory: "C:\\Users\\demo\\project",
+      cancelled: false,
+    });
+    expect(calls).toEqual([
+      { initialDirectory: "C:\\initial", title: "选择项目文件夹" },
+    ]);
+
+    nextResult = null;
+    const cancelled = await request<{ directory: string | null; cancelled: boolean }>(
+      server,
+      "/api/projects/pick-directory",
+      { method: "POST", body: {} },
+    );
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.data).toEqual({ directory: null, cancelled: true });
+
+    const wrongMethod = await fetch(`${server.url}/api/projects/pick-directory`);
+    expect(wrongMethod.status).toBe(405);
+
+    const tokenServer = await makeServer({
+      token: "secret-picker-token",
+      pickDirectory: async () => "C:\\picked",
+    });
+    const unauth = await fetch(`${tokenServer.server.url}/api/projects/pick-directory`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(unauth.status).toBe(401);
   });
 });

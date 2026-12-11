@@ -12,6 +12,7 @@ import {
   type TaskStatus,
 } from "../core/types.ts";
 import { createMcpHttpHandler } from "../mcp/http.ts";
+import { pickDirectory, type DirectoryPicker } from "./picker.ts";
 
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
@@ -40,6 +41,8 @@ export interface BoardServerOptions {
   version?: string;
   /** Enables token/cookie auth, Host checks and CORS for the plugin page. */
   token?: string;
+  /** Override for the host OS folder picker (used in tests). */
+  pickDirectory?: DirectoryPicker;
 }
 
 export interface BoardServer {
@@ -59,6 +62,7 @@ export async function startBoardServer(
     workspaceFile: options.workspaceFile,
     projectsFile: options.projectsFile,
   });
+  const picker = options.pickDirectory ?? pickDirectory;
   const assets = await loadAssets(options.version ?? "", options.token ?? "");
   const service = new TaskBoardService({
     projectsFile: options.projectsFile,
@@ -107,7 +111,7 @@ export async function startBoardServer(
     if (denial) return withCors(denial, origin);
     try {
       const response = url.pathname.startsWith("/api/")
-        ? await handleApi(request, url, service)
+        ? await handleApi(request, url, service, picker)
         : serveAsset(request, url, assets);
       if (
         options.token &&
@@ -312,6 +316,7 @@ async function handleApi(
   request: Request,
   url: URL,
   service: TaskBoardService,
+  picker: DirectoryPicker,
 ): Promise<Response> {
   let segments: string[];
   try {
@@ -348,6 +353,22 @@ async function handleApi(
       }
       await service.removeProject(reference);
       return json({ removed: true });
+    }
+    if (
+      segments[2] === "pick-directory" &&
+      segments.length === 3 &&
+      method === "POST"
+    ) {
+      const body = await readJsonBody(request);
+      const initialDirectory =
+        typeof body.directory === "string" && body.directory.trim()
+          ? body.directory.trim()
+          : undefined;
+      const directory = await picker({
+        initialDirectory,
+        title: "选择项目文件夹",
+      });
+      return json({ directory, cancelled: directory === null });
     }
     return methodNotAllowed();
   }
