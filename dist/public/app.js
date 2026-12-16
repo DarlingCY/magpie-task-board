@@ -421,6 +421,10 @@ function renderCard(task) {
     projectLabel.title = task.projectName;
   }
 
+  if (projectLabel.hidden && comments.hidden) {
+    card.querySelector(".card-meta").hidden = true;
+  }
+
   const updated = card.querySelector(".card-updated");
   updated.textContent = formatDate(task.updatedAt);
   updated.title = `Updated ${task.updatedAt}`;
