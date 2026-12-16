@@ -2,10 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { planTransition } from "../src/core/workflow.ts";
 import { BoardError } from "../src/core/types.ts";
 
+type Status = "confirm" | "todo" | "in-progress";
+type Action = "start" | "request_confirmation" | "confirm" | "complete";
+
 function planError(
-  current: "confirm" | "todo" | "in-progress",
-  action: "start" | "request_confirmation" | "complete",
-  context: { userConfirmed?: boolean; question?: string } = {},
+  current: Status,
+  action: Action,
+  context: { userConfirmed?: boolean; question?: string; comment?: string } = {},
 ): BoardError {
   try {
     planTransition(current, action, context);
@@ -29,27 +32,50 @@ describe("planTransition", () => {
     );
   });
 
-  test("start leaves confirm only with userConfirmed", () => {
+  test("start rejects a task waiting in confirm, even with userConfirmed", () => {
     const blocked = planError("confirm", "start");
-    expect(blocked.message).toContain("userConfirmed");
-    expect(blocked.message).toContain("start_task");
+    expect(blocked.message).toContain("confirm_task");
 
-    expect(planError("confirm", "start", { userConfirmed: false }).message).toContain(
-      "userConfirmed",
-    );
+    expect(
+      planError("confirm", "start", { userConfirmed: true }).message,
+    ).toContain("confirm_task");
+  });
 
-    expect(planTransition("confirm", "start", { userConfirmed: true })).toEqual({
-      status: "in-progress",
+  test("confirm requires the user's confirmation", () => {
+    const missing = planError("confirm", "confirm");
+    expect(missing.message).toContain("userConfirmed");
+
+    expect(
+      planError("confirm", "confirm", { userConfirmed: false }).message,
+    ).toContain("userConfirmed");
+  });
+
+  test("confirm moves confirm back to todo and records the answer", () => {
+    expect(planTransition("confirm", "confirm", { userConfirmed: true })).toEqual({
+      status: "todo",
     });
+    expect(
+      planTransition("confirm", "confirm", {
+        userConfirmed: true,
+        comment: "  继续执行  ",
+      }),
+    ).toEqual({ status: "todo", comment: "继续执行" });
+  });
+
+  test("confirm rejects todo and in-progress tasks", () => {
+    for (const current of ["todo", "in-progress"] as const) {
+      const error = planError(current, "confirm", { userConfirmed: true });
+      expect(error.message).toContain("confirm");
+    }
   });
 
   test("request_confirmation requires a question", () => {
     const missing = planError("todo", "request_confirmation");
     expect(missing.message).toContain("question");
 
-    expect(planError("todo", "request_confirmation", { question: "   " }).message).toContain(
-      "question",
-    );
+    expect(
+      planError("todo", "request_confirmation", { question: "   " }).message,
+    ).toContain("question");
   });
 
   test("request_confirmation parks todo and in-progress tasks with the question comment", () => {
@@ -83,9 +109,8 @@ describe("planTransition", () => {
     expect(error.message).toContain("start_task");
   });
 
-  test("complete rejects a task waiting in confirm", () => {
+  test("complete rejects a task waiting in confirm and points at confirm_task", () => {
     const error = planError("confirm", "complete");
-    expect(error.message).toContain("confirm");
-    expect(error.message).toContain("userConfirmed");
+    expect(error.message).toContain("confirm_task");
   });
 });

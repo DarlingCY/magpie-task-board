@@ -853,6 +853,17 @@ code {
   outline: none;
 }
 
+.select-option.disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.select-option.disabled:hover,
+.select-option.disabled:focus-visible {
+  background: transparent;
+  color: var(--muted);
+}
+
 .select-option[aria-selected="true"] {
   color: var(--fg);
 }

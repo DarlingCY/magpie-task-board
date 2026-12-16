@@ -1081,9 +1081,11 @@ async function fileExists(path) {
 
 // src/core/workflow.ts
 var NOT_STARTED = "Cannot complete a task that has not been started: call start_task first, then complete_task when the work is delivered.";
-var AWAITING_USER = "Cannot complete a task waiting in confirm: the user has not confirmed yet. Wait for their answer, then start_task with userConfirmed: true and finish the work.";
-var CONFIRM_NEEDS_USER = "Task is waiting in confirm for the user's decision. Get their answer first, then call start_task with userConfirmed: true; never move a task out of confirm on your own. get_board, add_comment and update_task still work while it waits.";
+var AWAITING_USER = "Cannot complete a task waiting in confirm: the user has not confirmed yet. Wait for their answer, then call confirm_task with userConfirmed: true (confirm -> todo), then start_task (todo -> in-progress), and finally complete_task.";
+var CONFIRM_NEEDS_USER = "Cannot start a task waiting in confirm: the user has not confirmed yet. Wait for their answer, then call confirm_task with userConfirmed: true; it moves the task back to todo, and only then does start_task enter work. Never confirm or start it on your own. get_board, add_comment and update_task still work while it waits.";
 var CONFIRM_NEEDS_QUESTION = "request_confirmation needs `question`: the concrete question or options the user must answer. Confirm is a gate for a human decision and never a done state; delivered work is completed with complete_task.";
+var CONFIRM_ONLY_IN_CONFIRM = "confirm_task only applies to a task waiting in confirm: a todo task is already queued (start_task), and an in-progress task is already being worked on.";
+var CONFIRM_TASK_NEEDS_USER = "Cannot move a task out of confirm: the user has not confirmed yet. Wait for their answer, then call confirm_task with userConfirmed: true and, when useful, their answer as `comment`; never confirm on your own.";
 function planTransition(current, action, context = {}) {
   switch (action) {
     case "start": {
@@ -1091,10 +1093,7 @@ function planTransition(current, action, context = {}) {
         return {};
       if (current === "todo")
         return { status: "in-progress" };
-      if (!context.userConfirmed) {
-        throw new BoardError("invalid", CONFIRM_NEEDS_USER);
-      }
-      return { status: "in-progress" };
+      throw new BoardError("invalid", CONFIRM_NEEDS_USER);
     }
     case "request_confirmation": {
       const question = context.question?.trim();
@@ -1102,6 +1101,16 @@ function planTransition(current, action, context = {}) {
         throw new BoardError("invalid", CONFIRM_NEEDS_QUESTION);
       }
       return current === "confirm" ? { comment: question } : { status: "confirm", comment: question };
+    }
+    case "confirm": {
+      if (current !== "confirm") {
+        throw new BoardError("invalid", CONFIRM_ONLY_IN_CONFIRM);
+      }
+      if (context.userConfirmed !== true) {
+        throw new BoardError("invalid", CONFIRM_TASK_NEEDS_USER);
+      }
+      const comment = context.comment?.trim();
+      return comment ? { status: "todo", comment } : { status: "todo" };
     }
     case "complete": {
       if (current === "in-progress")
@@ -1112,6 +1121,8 @@ function planTransition(current, action, context = {}) {
 }
 
 // src/core/service.ts
+var CONFIRM_TO_TODO_ONLY = "待确认任务确认后只能转为待办：请先确认并转为待办，再开始执行。";
+
 class TaskBoardService {
   projects;
   #defaultProject;
@@ -1196,22 +1207,32 @@ class TaskBoardService {
     return resolved.store.createTask(input);
   }
   async updateTask(project, taskId, patch) {
-    return (await this.#existingStore(project)).updateTask(taskId, patch);
+    const store = await this.#existingStore(project);
+    if (patch.status !== undefined) {
+      await this.#rejectConfirmToInProgress(store, taskId, patch.status);
+    }
+    return store.updateTask(taskId, patch);
   }
   async moveTask(project, taskId, status, position) {
-    return (await this.#existingStore(project)).moveTask(taskId, status, position);
+    const store = await this.#existingStore(project);
+    await this.#rejectConfirmToInProgress(store, taskId, status);
+    return store.moveTask(taskId, status, position);
   }
   async deleteTask(project, taskId) {
     return (await this.#existingStore(project)).deleteTask(taskId);
   }
-  async startTask(project, taskId, options = {}) {
-    return this.#applyWorkflow(project, taskId, "start", {
-      userConfirmed: options.userConfirmed
-    });
+  async startTask(project, taskId) {
+    return this.#applyWorkflow(project, taskId, "start");
   }
   async requestConfirmation(project, taskId, question) {
     return this.#applyWorkflow(project, taskId, "request_confirmation", {
       question
+    });
+  }
+  async confirmTask(project, taskId, options = {}) {
+    return this.#applyWorkflow(project, taskId, "confirm", {
+      userConfirmed: options.userConfirmed,
+      comment: options.comment
     });
   }
   async completeTask(project, taskId) {
@@ -1222,6 +1243,14 @@ class TaskBoardService {
   }
   async deleteComment(project, taskId, commentId) {
     return (await this.#existingStore(project)).deleteComment(taskId, commentId);
+  }
+  async#rejectConfirmToInProgress(store, taskId, status) {
+    if (status !== "in-progress")
+      return;
+    const task = await store.readTask(taskId);
+    if (task.status === "confirm") {
+      throw new BoardError("invalid", CONFIRM_TO_TODO_ONLY);
+    }
   }
   async#applyWorkflow(project, taskId, action, context = {}) {
     const store = await this.#existingStore(project);
@@ -1339,7 +1368,7 @@ var PROJECT_SCHEMA = {
   description: "Project id from list_projects, its name, or its registered folder path. Defaults to the server's project."
 };
 var TASK_ID_SCHEMA = { type: "string", description: "Task id, e.g. TASK-1." };
-var CONFIRM_GATE_NOTE = "`confirm` is a gate for a human decision, never a done state: while a task waits there you can still read it with get_board, add comments with add_comment and edit its fields with update_task; it leaves confirm only after the user confirmed, through start_task with userConfirmed: true.";
+var CONFIRM_GATE_NOTE = "`confirm` is a gate for a human decision, never a done state: while a task waits there you can still read it with get_board, add comments with add_comment and edit its fields with update_task; it leaves confirm only through confirm_task with userConfirmed: true, which moves it back to todo — start_task then enters the work.";
 function textArg(args, key, label = key) {
   const value = args[key];
   if (typeof value !== "string" || !value.trim()) {
@@ -1418,7 +1447,7 @@ function createTools(service) {
     {
       name: "create_task",
       title: "Create a task",
-      description: "Add a task to a board. New tasks always land in To Do (`todo`); statuses are changed by start_task, request_confirmation and complete_task, never set directly.",
+      description: "Add a task to a board. New tasks always land in To Do (`todo`); statuses are changed by start_task, request_confirmation, confirm_task and complete_task, never set directly.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1442,7 +1471,7 @@ function createTools(service) {
     {
       name: "update_task",
       title: "Update a task",
-      description: "Edit a task's title, description or priority. Omitted fields stay unchanged. Status is not editable here: use start_task, request_confirmation or complete_task. Field edits are allowed while a task waits in confirm.",
+      description: "Edit a task's title, description or priority. Omitted fields stay unchanged. Status is not editable here: use start_task, request_confirmation, confirm_task or complete_task. Field edits are allowed while a task waits in confirm.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1457,7 +1486,7 @@ function createTools(service) {
       },
       annotations: { destructiveHint: false, openWorldHint: false },
       handler: async (args) => {
-        rejectStatusArgument("update_task", args, "statuses change only through start_task, request_confirmation and complete_task.");
+        rejectStatusArgument("update_task", args, "statuses change only through start_task, request_confirmation, confirm_task and complete_task.");
         return service.updateTask(readProjectReference(args.project), textArg(args, "taskId"), readTaskPatch(args));
       }
     },
@@ -1500,16 +1529,12 @@ function createTools(service) {
     {
       name: "start_task",
       title: "Start a task",
-      description: "Enter work on a task: todo -> in-progress; calling it on an in-progress task returns it unchanged. From confirm it moves to in-progress ONLY with `userConfirmed: true`, set only after the user actually answered the pending question in the conversation or board — never move a task out of confirm on your own. " + CONFIRM_GATE_NOTE,
+      description: "Enter work on a task: todo -> in-progress; calling it on an in-progress task returns it unchanged. A task in confirm is rejected: the user must confirm the pending question first — confirm_task moves the task back to todo, then start_task begins the work. " + CONFIRM_GATE_NOTE,
       inputSchema: {
         type: "object",
         properties: {
           project: PROJECT_SCHEMA,
-          taskId: TASK_ID_SCHEMA,
-          userConfirmed: {
-            type: "boolean",
-            description: "True only when the user confirmed the pending question. Required to leave confirm; ignored for todo and in-progress tasks."
-          }
+          taskId: TASK_ID_SCHEMA
         },
         required: ["taskId"],
         additionalProperties: false
@@ -1519,7 +1544,12 @@ function createTools(service) {
         idempotentHint: true,
         openWorldHint: false
       },
-      handler: async (args) => service.startTask(readProjectReference(args.project), textArg(args, "taskId"), { userConfirmed: optionalBoolean(args.userConfirmed, "userConfirmed") })
+      handler: async (args) => {
+        if (args.userConfirmed !== undefined) {
+          throw new BoardError("invalid", "start_task no longer takes `userConfirmed`: a task in confirm must first be moved to todo with confirm_task(userConfirmed: true, comment?), then start_task.");
+        }
+        return service.startTask(readProjectReference(args.project), textArg(args, "taskId"));
+      }
     },
     {
       name: "request_confirmation",
@@ -1546,9 +1576,36 @@ function createTools(service) {
       handler: async (args) => service.requestConfirmation(readProjectReference(args.project), textArg(args, "taskId"), textArg(args, "question"))
     },
     {
+      name: "confirm_task",
+      title: "Confirm a task and move it to To Do",
+      description: "Resolve a pending human decision: confirm -> todo. Set userConfirmed: true only after the user actually answered the pending question; the optional comment records their answer. start_task then enters the work.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: PROJECT_SCHEMA,
+          taskId: TASK_ID_SCHEMA,
+          userConfirmed: {
+            type: "boolean",
+            description: "True only when the user confirmed the pending question; required."
+          },
+          comment: {
+            type: "string",
+            description: "Optional confirmation answer or decision, recorded as a task comment."
+          }
+        },
+        required: ["taskId", "userConfirmed"],
+        additionalProperties: false
+      },
+      annotations: { destructiveHint: false, openWorldHint: false },
+      handler: async (args) => service.confirmTask(readProjectReference(args.project), textArg(args, "taskId"), {
+        userConfirmed: optionalBoolean(args.userConfirmed, "userConfirmed"),
+        comment: optionalText(args, "comment")
+      })
+    },
+    {
       name: "complete_task",
       title: "Complete a task",
-      description: "Deliver a task: an in-progress task is DELETED from the board, because there is no Done column and completed work is not kept. Only works from in-progress: a todo task must be started first with start_task, and a task in confirm is still waiting for the user's decision (wait for it, then start_task with userConfirmed: true). The optional `summary` is echoed in the result only and is not stored.",
+      description: "Deliver a task: an in-progress task is DELETED from the board, because there is no Done column and completed work is not kept. Only works from in-progress: a todo task must be started first with start_task, and a task in confirm must wait for the user's decision — confirm_task moves it to todo, then start_task, then complete_task. The optional `summary` is echoed in the result only and is not stored.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1650,7 +1707,7 @@ class McpProtocol {
             title: "Magpie Task Board",
             version: SERVER_VERSION
           },
-          instructions: "Task boards live in TaskBoard.md files. Statuses: `todo` (待办, queued), `in-progress` (进行中, work in flight), `confirm` (待确认, a gate for a human decision — never a done state). You never set a status directly: express intent and the server performs the transition. start_task: todo -> in-progress, an in-progress task is returned unchanged, confirm -> in-progress only with `userConfirmed: true` after the user actually confirmed. request_confirmation: todo/in-progress -> confirm; `question` is required and is recorded as a comment — put the concrete question or options the user must answer, and use it only when blocked on that decision. complete_task: in-progress -> the task is deleted (there is no Done column and completed work is not kept); it rejects a todo task (start it first) and a task in confirm (the user has not answered yet). A task in confirm is NOT locked: read it with get_board, comment on it with add_comment, and edit its fields with update_task; it leaves confirm only after the user's confirmation. Call list_projects, then create_task, update_task, add_comment, delete_task, start_task, request_confirmation or complete_task. Comments are append-only for you: the user removes them on the board. Pass `project` to work on a project other than the server default."
+          instructions: "Task boards live in TaskBoard.md files. Statuses: `todo` (待办, queued), `in-progress` (进行中, work in flight), `confirm` (待确认, a gate for a human decision — never a done state). You never set a status directly: express intent and the server performs the transition. start_task: todo -> in-progress, an in-progress task is returned unchanged, and it rejects a task in confirm. request_confirmation: todo/in-progress -> confirm; `question` is required and is recorded as a comment — put the concrete question or options the user must answer, and use it only when blocked on that decision. confirm_task: confirm -> todo, only with `userConfirmed: true` after the user actually answered the pending question; the optional comment records their answer. complete_task: in-progress -> the task is deleted (there is no Done column and completed work is not kept); it rejects a todo task (start it first) and a task in confirm (confirm_task first). A task in confirm is NOT locked: read it with get_board, comment on it with add_comment, and edit its fields with update_task; it leaves confirm only through confirm_task. Call list_projects, then create_task, update_task, add_comment, delete_task, start_task, request_confirmation, confirm_task or complete_task. Comments are append-only for you: the user removes them on the board. Pass `project` to work on a project other than the server default."
         };
       }
       case "ping":

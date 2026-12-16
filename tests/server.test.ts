@@ -226,6 +226,73 @@ describe("HTTP board UI server", () => {
     ).toBe(404);
   });
 
+  test("a confirm task leaves confirm only to todo", async () => {
+    const { base, server } = await makeServer();
+    const website = join(base, "website");
+
+    const createdProject = await addProject(server, website, "Website");
+    expect(createdProject.status).toBe(201);
+
+    const createdTask = await request<Task>(
+      server,
+      "/api/tasks?project=website",
+      {
+        method: "POST",
+        body: { title: "Needs confirmation", status: "in-progress" },
+      },
+    );
+    expect(createdTask.status).toBe(201);
+    const task = createdTask.data;
+
+    const toConfirm = await request<Task>(
+      server,
+      `/api/tasks/${task.id}/move?project=website`,
+      { method: "POST", body: { status: "confirm" } },
+    );
+    expect(toConfirm.status).toBe(200);
+    expect(toConfirm.data.status).toBe("confirm");
+
+    const moveToInProgress = await request<{ error: string }>(
+      server,
+      `/api/tasks/${task.id}/move?project=website`,
+      { method: "POST", body: { status: "in-progress" } },
+    );
+    expect(moveToInProgress.status).toBe(400);
+    expect(moveToInProgress.data.error).toContain("只能转为待办");
+
+    const moveToTodo = await request<Task>(
+      server,
+      `/api/tasks/${task.id}/move?project=website`,
+      { method: "POST", body: { status: "todo" } },
+    );
+    expect(moveToTodo.status).toBe(200);
+    expect(moveToTodo.data.status).toBe("todo");
+
+    const backToConfirm = await request<Task>(
+      server,
+      `/api/tasks/${task.id}/move?project=website`,
+      { method: "POST", body: { status: "confirm" } },
+    );
+    expect(backToConfirm.status).toBe(200);
+    expect(backToConfirm.data.status).toBe("confirm");
+
+    const patchToInProgress = await request<{ error: string }>(
+      server,
+      `/api/tasks/${task.id}?project=website`,
+      { method: "PATCH", body: { status: "in-progress" } },
+    );
+    expect(patchToInProgress.status).toBe(400);
+    expect(patchToInProgress.data.error).toContain("只能转为待办");
+
+    const patchToTodo = await request<Task>(
+      server,
+      `/api/tasks/${task.id}?project=website`,
+      { method: "PATCH", body: { status: "todo" } },
+    );
+    expect(patchToTodo.status).toBe(200);
+    expect(patchToTodo.data.status).toBe("todo");
+  });
+
   test("uses the only project when a request omits the project", async () => {
     const folder = await tempDir();
     dirs.push(folder);

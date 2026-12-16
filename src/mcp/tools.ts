@@ -31,7 +31,7 @@ const PROJECT_SCHEMA = {
 const TASK_ID_SCHEMA = { type: "string", description: "Task id, e.g. TASK-1." };
 
 const CONFIRM_GATE_NOTE =
-  "`confirm` is a gate for a human decision, never a done state: while a task waits there you can still read it with get_board, add comments with add_comment and edit its fields with update_task; it leaves confirm only after the user confirmed, through start_task with userConfirmed: true.";
+  "`confirm` is a gate for a human decision, never a done state: while a task waits there you can still read it with get_board, add comments with add_comment and edit its fields with update_task; it leaves confirm only through confirm_task with userConfirmed: true, which moves it back to todo — start_task then enters the work.";
 
 function textArg(args: Args, key: string, label = key): string {
   const value = args[key];
@@ -123,7 +123,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "create_task",
       title: "Create a task",
       description:
-        "Add a task to a board. New tasks always land in To Do (`todo`); statuses are changed by start_task, request_confirmation and complete_task, never set directly.",
+        "Add a task to a board. New tasks always land in To Do (`todo`); statuses are changed by start_task, request_confirmation, confirm_task and complete_task, never set directly.",
       inputSchema: {
         type: "object",
         properties: {
@@ -155,7 +155,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "update_task",
       title: "Update a task",
       description:
-        "Edit a task's title, description or priority. Omitted fields stay unchanged. Status is not editable here: use start_task, request_confirmation or complete_task. Field edits are allowed while a task waits in confirm.",
+        "Edit a task's title, description or priority. Omitted fields stay unchanged. Status is not editable here: use start_task, request_confirmation, confirm_task or complete_task. Field edits are allowed while a task waits in confirm.",
       inputSchema: {
         type: "object",
         properties: {
@@ -173,7 +173,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
         rejectStatusArgument(
           "update_task",
           args,
-          "statuses change only through start_task, request_confirmation and complete_task.",
+          "statuses change only through start_task, request_confirmation, confirm_task and complete_task.",
         );
         return service.updateTask(
           readProjectReference(args.project),
@@ -232,18 +232,13 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "start_task",
       title: "Start a task",
       description:
-        "Enter work on a task: todo -> in-progress; calling it on an in-progress task returns it unchanged. From confirm it moves to in-progress ONLY with `userConfirmed: true`, set only after the user actually answered the pending question in the conversation or board — never move a task out of confirm on your own. " +
+        "Enter work on a task: todo -> in-progress; calling it on an in-progress task returns it unchanged. A task in confirm is rejected: the user must confirm the pending question first — confirm_task moves the task back to todo, then start_task begins the work. " +
         CONFIRM_GATE_NOTE,
       inputSchema: {
         type: "object",
         properties: {
           project: PROJECT_SCHEMA,
           taskId: TASK_ID_SCHEMA,
-          userConfirmed: {
-            type: "boolean",
-            description:
-              "True only when the user confirmed the pending question. Required to leave confirm; ignored for todo and in-progress tasks.",
-          },
         },
         required: ["taskId"],
         additionalProperties: false,
@@ -253,12 +248,18 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async (args) =>
-        service.startTask(
+      handler: async (args) => {
+        if (args.userConfirmed !== undefined) {
+          throw new BoardError(
+            "invalid",
+            "start_task no longer takes `userConfirmed`: a task in confirm must first be moved to todo with confirm_task(userConfirmed: true, comment?), then start_task.",
+          );
+        }
+        return service.startTask(
           readProjectReference(args.project),
           textArg(args, "taskId"),
-          { userConfirmed: optionalBoolean(args.userConfirmed, "userConfirmed") },
-        ),
+        );
+      },
     },
     {
       name: "request_confirmation",
@@ -293,10 +294,45 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
         ),
     },
     {
+      name: "confirm_task",
+      title: "Confirm a task and move it to To Do",
+      description:
+        "Resolve a pending human decision: confirm -> todo. Set userConfirmed: true only after the user actually answered the pending question; the optional comment records their answer. start_task then enters the work.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: PROJECT_SCHEMA,
+          taskId: TASK_ID_SCHEMA,
+          userConfirmed: {
+            type: "boolean",
+            description:
+              "True only when the user confirmed the pending question; required.",
+          },
+          comment: {
+            type: "string",
+            description:
+              "Optional confirmation answer or decision, recorded as a task comment.",
+          },
+        },
+        required: ["taskId", "userConfirmed"],
+        additionalProperties: false,
+      },
+      annotations: { destructiveHint: false, openWorldHint: false },
+      handler: async (args) =>
+        service.confirmTask(
+          readProjectReference(args.project),
+          textArg(args, "taskId"),
+          {
+            userConfirmed: optionalBoolean(args.userConfirmed, "userConfirmed"),
+            comment: optionalText(args, "comment"),
+          },
+        ),
+    },
+    {
       name: "complete_task",
       title: "Complete a task",
       description:
-        "Deliver a task: an in-progress task is DELETED from the board, because there is no Done column and completed work is not kept. Only works from in-progress: a todo task must be started first with start_task, and a task in confirm is still waiting for the user's decision (wait for it, then start_task with userConfirmed: true). The optional `summary` is echoed in the result only and is not stored.",
+        "Deliver a task: an in-progress task is DELETED from the board, because there is no Done column and completed work is not kept. Only works from in-progress: a todo task must be started first with start_task, and a task in confirm must wait for the user's decision — confirm_task moves it to todo, then start_task, then complete_task. The optional `summary` is echoed in the result only and is not stored.",
       inputSchema: {
         type: "object",
         properties: {

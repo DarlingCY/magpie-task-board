@@ -44,10 +44,15 @@ export interface ResolvedProject {
   exists: boolean;
 }
 
-export interface StartTaskOptions {
-  /** True only when the user confirmed the pending question (leaves confirm). */
+export interface ConfirmTaskOptions {
+  /** True only when the user confirmed the pending question. */
   userConfirmed?: boolean;
+  /** The user's confirmation answer or decision, recorded as a comment. */
+  comment?: string;
 }
+
+const CONFIRM_TO_TODO_ONLY =
+  "待确认任务确认后只能转为待办：请先确认并转为待办，再开始执行。";
 
 /**
  * Shared application layer used by the MCP server and the local web UI.
@@ -159,7 +164,11 @@ export class TaskBoardService {
     taskId: string,
     patch: TaskPatch,
   ): Promise<Task> {
-    return (await this.#existingStore(project)).updateTask(taskId, patch);
+    const store = await this.#existingStore(project);
+    if (patch.status !== undefined) {
+      await this.#rejectConfirmToInProgress(store, taskId, patch.status);
+    }
+    return store.updateTask(taskId, patch);
   }
 
   async moveTask(
@@ -168,7 +177,9 @@ export class TaskBoardService {
     status: TaskStatus,
     position?: number,
   ): Promise<Task> {
-    return (await this.#existingStore(project)).moveTask(taskId, status, position);
+    const store = await this.#existingStore(project);
+    await this.#rejectConfirmToInProgress(store, taskId, status);
+    return store.moveTask(taskId, status, position);
   }
 
   async deleteTask(project: string | undefined, taskId: string): Promise<Task> {
@@ -176,17 +187,11 @@ export class TaskBoardService {
   }
 
   /**
-   * Enters work on a task: todo -> in-progress; in-progress is a no-op;
-   * confirm -> in-progress only when the user confirmed (userConfirmed).
+   * Enters work on a task: todo -> in-progress; in-progress is a no-op.
+   * A task waiting in confirm is rejected: confirm_task first (confirm -> todo).
    */
-  async startTask(
-    project: string | undefined,
-    taskId: string,
-    options: StartTaskOptions = {},
-  ): Promise<Task> {
-    return this.#applyWorkflow(project, taskId, "start", {
-      userConfirmed: options.userConfirmed,
-    });
+  async startTask(project: string | undefined, taskId: string): Promise<Task> {
+    return this.#applyWorkflow(project, taskId, "start");
   }
 
   /**
@@ -200,6 +205,21 @@ export class TaskBoardService {
   ): Promise<Task> {
     return this.#applyWorkflow(project, taskId, "request_confirmation", {
       question,
+    });
+  }
+
+  /**
+   * Resolves a human decision: confirm -> todo, only with the user's
+   * confirmation; the optional comment records their answer.
+   */
+  async confirmTask(
+    project: string | undefined,
+    taskId: string,
+    options: ConfirmTaskOptions = {},
+  ): Promise<Task> {
+    return this.#applyWorkflow(project, taskId, "confirm", {
+      userConfirmed: options.userConfirmed,
+      comment: options.comment,
     });
   }
 
@@ -222,6 +242,18 @@ export class TaskBoardService {
     commentId: string,
   ): Promise<Comment> {
     return (await this.#existingStore(project)).deleteComment(taskId, commentId);
+  }
+
+  async #rejectConfirmToInProgress(
+    store: BoardStore,
+    taskId: string,
+    status: TaskStatus,
+  ): Promise<void> {
+    if (status !== "in-progress") return;
+    const task = await store.readTask(taskId);
+    if (task.status === "confirm") {
+      throw new BoardError("invalid", CONFIRM_TO_TODO_ONLY);
+    }
   }
 
   async #applyWorkflow(

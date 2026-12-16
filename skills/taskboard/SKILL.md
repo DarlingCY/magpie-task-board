@@ -15,7 +15,8 @@ Agents express **intent**; the program performs the transition. You never write
 a status:
 
 - `create_task` and `update_task` have no `status` argument, and `move_task` no
-  longer exists. Use `start_task`, `request_confirmation`, and `complete_task`.
+  longer exists. Use `start_task`, `request_confirmation`, `confirm_task`, and
+  `complete_task`.
 - Finished work is NEVER 待确认 (`confirm`). There is no Done column: when a
   task is delivered, call `complete_task`, which removes it.
 - 待确认 is only for a task **blocked on a human decision** before it can
@@ -42,9 +43,9 @@ a status:
 
 ## Tools
 
-The server has ten tools: `list_projects`, `get_board`, `create_project`,
-`create_task`, `update_task`, `add_comment`, `delete_task`, and the three
-intent tools `start_task`, `request_confirmation`, `complete_task`.
+The server has eleven tools: `list_projects`, `get_board`, `create_project`,
+`create_task`, `update_task`, `add_comment`, `delete_task`, and the four intent
+tools `start_task`, `request_confirmation`, `confirm_task`, `complete_task`.
 
 - Read: `get_board` returns the three columns (`confirm`, `todo`,
   `in-progress`) with ids, priority, descriptions, and comments.
@@ -61,27 +62,29 @@ intent tools `start_task`, `request_confirmation`, `complete_task`.
 | Call | Transition |
 | --- | --- |
 | `start_task` | 待办 → 进行中. On a task already in 进行中 it is a no-op and returns the task. |
-| `start_task` with `userConfirmed: true` | 待确认 → 进行中, only after the user actually confirmed. |
 | `request_confirmation` (`question` required) | 待办 / 进行中 → 待确认; a task already in 待确认 stays there. The question is recorded as a comment. |
-| `complete_task` (`summary` optional) | 进行中 → the task is deleted; `summary` is only echoed back in the result. Rejected from 待办 ("start it first") and from 待确认 ("waiting for the user's confirmation"). |
+| `confirm_task` (`userConfirmed: true` required; `comment` optional) | 待确认 → 待办, only after the user actually answered the pending question; the optional comment records the user's answer. Only applies to a task in 待确认. |
+| `complete_task` (`summary` optional) | 进行中 → the task is deleted; `summary` is only echoed back in the result. Rejected from 待办 (start it first) and from 待确认 (confirm it with `confirm_task`, then start it). |
 
-- `start_task` on a 待确认 task without `userConfirmed: true` is an error: the
-  task is waiting for the user, not for you. Pass `userConfirmed: true` only
-  when the user has confirmed in the conversation or on the board; never assert
-  it on your own.
+- `start_task` on a 待确认 task is an error pointing at `confirm_task`: the
+  task is waiting for the user, not for you. `start_task` no longer takes
+  `userConfirmed`; a legacy `userConfirmed` argument returns a migration
+  error saying the same.
 - The user's confirmation is the only thing that lets a task leave 待确认.
-  Then `start_task` with `userConfirmed: true` resumes it in 进行中, or it goes
-  back to 待办 on the web board if the user wants it queued.
+  Call `confirm_task` with `userConfirmed: true` (its optional comment records
+  the user's answer); the task returns to 待办, and `start_task` resumes it in
+  进行中. Never assert `userConfirmed` on your own.
 - `complete_task` is how delivered work leaves the board; there is no column
   that keeps it. Report the delivery in the conversation.
 
 ## 待确认 does not lock the task
 
-While a task waits in 待确认 you may still `get_board` it, add and delete
-comments, and edit its title, description, or priority with `update_task` —
-you may need to analyse the comments. Record that analysis as a comment, or
+While a task waits in 待确认 you may still `get_board` it, add a comment with
+`add_comment`, and edit its title, description, or priority with `update_task`
+— you may need to analyse the comments. Record that analysis as a comment, or
 refine the pending decision with another `request_confirmation`. Only the
-user's confirmation lets the task leave 待确认 (see above).
+user's confirmation lets the task leave 待确认, via `confirm_task` (see
+above).
 
 ## Status semantics
 
@@ -94,7 +97,8 @@ user's confirmation lets the task leave 待确认 (see above).
   finished and delivered, call `complete_task` — do not leave it in 进行中 and
   do not park it in 待确认.
 - Normal flow: 待办 → 进行中 → `complete_task` (removed). A blocker sends it
-  进行中 → 待确认 → (user confirms) → 进行中.
+  进行中 → 待确认 → (the user confirms) → `confirm_task` → 待办 →
+  `start_task` → 进行中.
 - Do not delete tasks the user still needs; ask if removal is unclear.
 
 ## Conventions

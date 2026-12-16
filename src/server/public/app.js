@@ -14,6 +14,7 @@ const state = {
   editingProject: null,
   dragId: null,
   dragProject: null,
+  dragStatus: null,
   autoRefresh: true,
   suppressClickUntil: 0,
 };
@@ -85,11 +86,11 @@ function formatDate(iso, withTime = false) {
   if (Number.isNaN(date.getTime())) return iso;
   return withTime
     ? date.toLocaleString("zh-CN", {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      })
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
     : date.toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
 }
 
@@ -304,6 +305,10 @@ function renderColumn(column) {
 
   section.addEventListener("dragover", (event) => {
     if (!state.dragId) return;
+    if (state.dragStatus === "confirm" && column.status === "in-progress") {
+      event.dataTransfer.dropEffect = "none";
+      return;
+    }
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
     section.classList.add("drop-target");
@@ -321,6 +326,12 @@ function renderColumn(column) {
     const projectId =
       drag.projectId ?? (state.selected === ALL_TASKS ? null : state.selected);
     if (!projectId) return;
+    const draggedStatus =
+      state.dragStatus ?? findTask(drag.taskId, projectId)?.status;
+    if (draggedStatus === "confirm" && column.status === "in-progress") {
+      showToast("待确认任务确认后只能转为待办", true);
+      return;
+    }
     const position = dropPosition(cards, event.clientY, projectId);
     try {
       await api(
@@ -427,6 +438,7 @@ function renderCard(task) {
   card.addEventListener("dragstart", (event) => {
     state.dragId = task.id;
     state.dragProject = projectId;
+    state.dragStatus = task.status;
     state.suppressClickUntil = Date.now() + 200;
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData(
@@ -438,6 +450,7 @@ function renderCard(task) {
   card.addEventListener("dragend", () => {
     state.dragId = null;
     state.dragProject = null;
+    state.dragStatus = null;
     state.suppressClickUntil = Date.now() + 200;
     card.classList.remove("dragging");
     document
@@ -496,6 +509,11 @@ function renderSelect(widget) {
       item.dataset.value = option.value;
       item.setAttribute("role", "option");
       item.setAttribute("aria-selected", String(option.value === widget.select.value));
+      if (option.disabled) {
+        item.classList.add("disabled");
+        item.dataset.disabled = "true";
+        item.setAttribute("aria-disabled", "true");
+      }
       const check = document.createElement("span");
       check.className = "check";
       check.setAttribute("aria-hidden", "true");
@@ -510,9 +528,9 @@ function renderSelect(widget) {
   widget.value.replaceChildren(
     ...(selected
       ? [
-          selectDecoration(widget.select.id, selected.value),
-          selectLabel(selected.textContent),
-        ].filter((node) => node !== null)
+        selectDecoration(widget.select.id, selected.value),
+        selectLabel(selected.textContent),
+      ].filter((node) => node !== null)
       : []),
   );
 }
@@ -537,8 +555,9 @@ function openSelect(widget) {
   widget.open = true;
   widget.trigger.setAttribute("aria-expanded", "true");
   const active =
-    widget.list.querySelector('.select-option[aria-selected="true"]') ??
-    widget.list.querySelector(".select-option");
+    widget.list.querySelector(
+      '.select-option[aria-selected="true"]:not(.disabled)',
+    ) ?? widget.list.querySelector(".select-option:not(.disabled)");
   active?.focus();
 }
 
@@ -555,13 +574,16 @@ function closeAllSelects() {
 }
 
 function chooseSelectOption(widget, option) {
+  if (option.classList.contains("disabled")) return;
   widget.select.value = option.dataset.value;
   renderSelect(widget);
   closeSelect(widget, true);
 }
 
 function focusSelectOption(widget, delta) {
-  const options = [...widget.list.querySelectorAll(".select-option")];
+  const options = [
+    ...widget.list.querySelectorAll(".select-option:not(.disabled)"),
+  ];
   if (options.length === 0) return;
   const index = options.indexOf(document.activeElement);
   const next =
@@ -791,7 +813,10 @@ function openTaskDialog(task, defaultStatus = "todo") {
       : state.selected;
   $("#task-dialog-title").textContent = task ? "编辑任务" : "新建任务";
   $("#task-title").value = task?.title ?? "";
-  $("#task-status").value = task?.status ?? defaultStatus;
+  const statusSelect = $("#task-status");
+  statusSelect.value = task?.status ?? defaultStatus;
+  const option = statusSelect.querySelector('option[value="in-progress"]');
+  if (option) option.disabled = task?.status === "confirm";
   $("#task-priority").value = task?.priority ?? "none";
   $("#task-description").value = task?.description ?? "";
   const projectField = $("#task-project-field");
@@ -1354,7 +1379,7 @@ setInterval(() => {
 }, AUTO_REFRESH_MS);
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state.autoRefresh) refreshBoard().catch(() => {});
+  if (!document.hidden && state.autoRefresh) refreshBoard().catch(() => { });
 });
 
 // The service makes a new session token when it restarts (plugin update,

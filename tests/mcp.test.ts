@@ -83,6 +83,7 @@ describe("MCP protocol", () => {
       "magpie-task-board",
     );
     expect(String(result.instructions)).toContain("start_task");
+    expect(String(result.instructions)).toContain("confirm_task");
 
     const list = await handler({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const tools = (list!.result as { tools: Array<{ name: string }> }).tools;
@@ -96,6 +97,7 @@ describe("MCP protocol", () => {
       "add_comment",
       "start_task",
       "request_confirmation",
+      "confirm_task",
       "complete_task",
     ]);
   });
@@ -256,7 +258,7 @@ describe("MCP task workflow", () => {
     expect(view.columns[2]!.tasks).toHaveLength(1);
   });
 
-  test("start_task needs userConfirmed to leave confirm", async () => {
+  test("confirm_task moves a confirm task to todo after the user answers", async () => {
     const { handler } = await makeHandler();
     const task = await created(handler, "Ask first");
     const asked = await callTool(handler, "request_confirmation", {
@@ -268,25 +270,58 @@ describe("MCP task workflow", () => {
 
     const blocked = await callTool(handler, "start_task", { taskId: task.id });
     expect(blocked.isError).toBe(true);
-    expect(blocked.text).toContain("userConfirmed");
+    expect(blocked.text).toContain("confirm_task");
     expect((await boardTask(handler, task.id)).status).toBe("confirm");
 
-    const rejected = await callTool(handler, "start_task", {
-      taskId: task.id,
-      userConfirmed: false,
-    });
-    expect(rejected.isError).toBe(true);
-
-    const confirmed = await callTool(handler, "start_task", {
+    const legacy = await callTool(handler, "start_task", {
       taskId: task.id,
       userConfirmed: true,
     });
+    expect(legacy.isError).toBe(true);
+    expect(legacy.text).toContain("confirm_task");
+    expect((await boardTask(handler, task.id)).status).toBe("confirm");
+
+    const missing = await callTool(handler, "confirm_task", {
+      taskId: task.id,
+    });
+    expect(missing.isError).toBe(true);
+    expect(missing.text).toContain("userConfirmed");
+    expect((await boardTask(handler, task.id)).status).toBe("confirm");
+
+    const confirmed = await callTool(handler, "confirm_task", {
+      taskId: task.id,
+      userConfirmed: true,
+      comment: "继续",
+    });
     expect(confirmed.isError).toBe(false);
     const moved = confirmed.data as Task;
-    expect(moved.status).toBe("in-progress");
-    expect(moved.comments.at(-1)!.body).toBe(
-      "Should the button move to the header?",
-    );
+    expect(moved.status).toBe("todo");
+    expect(moved.comments.at(-1)!.body).toBe("继续");
+
+    const started = await callTool(handler, "start_task", { taskId: task.id });
+    expect(started.isError).toBe(false);
+    expect((started.data as Task).status).toBe("in-progress");
+  });
+
+  test("confirm_task rejects todo and in-progress tasks", async () => {
+    const { handler } = await makeHandler();
+    const task = await created(handler, "Not waiting");
+
+    const fromTodo = await callTool(handler, "confirm_task", {
+      taskId: task.id,
+      userConfirmed: true,
+    });
+    expect(fromTodo.isError).toBe(true);
+    expect(fromTodo.text).toContain("confirm");
+    expect((await boardTask(handler, task.id)).status).toBe("todo");
+
+    await callTool(handler, "start_task", { taskId: task.id });
+    const fromProgress = await callTool(handler, "confirm_task", {
+      taskId: task.id,
+      userConfirmed: true,
+    });
+    expect(fromProgress.isError).toBe(true);
+    expect((await boardTask(handler, task.id)).status).toBe("in-progress");
   });
 
   test("request_confirmation requires a question and records it", async () => {
@@ -408,7 +443,7 @@ describe("MCP task workflow", () => {
       taskId: waiting.id,
     });
     expect(blockedConfirm.isError).toBe(true);
-    expect(blockedConfirm.text).toContain("confirm");
+    expect(blockedConfirm.text).toContain("confirm_task");
     expect((await boardTask(handler, waiting.id)).status).toBe("confirm");
   });
 
