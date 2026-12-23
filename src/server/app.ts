@@ -2,6 +2,14 @@ import { timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import {
+  CLIPBOARD_IMAGE_LIMIT,
+  CLIPBOARD_MAX_FILES,
+  CLIPBOARD_REQUEST_LIMIT,
+  CLIPBOARD_TOTAL_LIMIT,
+  isClipboardAssetSurface,
+  type ClipboardAssetInput,
+} from "../core/assets.ts";
 import type { ProjectImage } from "../core/images.ts";
 import { TaskBoardService } from "../core/service.ts";
 import { readNewTaskInput, readTaskPatch } from "../core/inputs.ts";
@@ -232,7 +240,8 @@ async function respond(
       {
         method: incoming.method ?? "GET",
         headers,
-        body: body.length > 0 ? body : undefined,
+        // A Buffer is a valid BodyInit at runtime but too wide for the DOM type.
+        body: body.length > 0 ? (body as unknown as BodyInit) : undefined,
       },
     );
     const result = await handler(request);
@@ -242,22 +251,27 @@ async function respond(
     outgoing.setHeader("content-length", String(payload.byteLength));
     outgoing.end(payload);
   } catch (error) {
-    console.error("[taskboard] request failed", error);
-    if (!outgoing.headersSent) {
-      outgoing.statusCode = 500;
-      outgoing.setHeader("content-type", "application/json; charset=utf-8");
-    }
-    outgoing.end(JSON.stringify({ error: "Internal server error." }));
+    const response = errorResponse(error);
+    outgoing.statusCode = response.status;
+    for (const [key, value] of response.headers) outgoing.setHeader(key, value);
+    outgoing.end(Buffer.from(await response.arrayBuffer()));
   }
 }
 
-async function readBody(incoming: IncomingMessage): Promise<string> {
-  if (incoming.method === "GET" || incoming.method === "HEAD") return "";
+async function readBody(incoming: IncomingMessage): Promise<Uint8Array> {
+  if (incoming.method === "GET" || incoming.method === "HEAD") return new Uint8Array();
+  const isAttachment = (incoming.url ?? "").startsWith("/api/projects/assets");
+  const maxBytes = isAttachment ? CLIPBOARD_REQUEST_LIMIT : 4 * 1024 * 1024;
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of incoming) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      throw new BoardError("invalid", "Request body is too large.");
+    }
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
 
 async function loadAssets(
@@ -343,6 +357,10 @@ async function handleApi(
       if (method !== "GET") return methodNotAllowed();
       const path = url.searchParams.get("path") ?? "";
       return imageResponse(await service.readProjectImage(project, path));
+    }
+    if (segments[2] === "assets" && segments.length === 3) {
+      if (method !== "POST") return methodNotAllowed();
+      return await storeClipboardAssets(request, project, service);
     }
     if (segments[2] === "add" && segments.length === 3 && method === "POST") {
       const body = await readJsonBody(request);
@@ -447,6 +465,57 @@ async function handleApi(
   }
 
   return json({ error: "Not found." }, 404);
+}
+
+async function storeClipboardAssets(
+  request: Request,
+  project: string | undefined,
+  service: TaskBoardService,
+): Promise<Response> {
+  const type = (request.headers.get("content-type") ?? "").toLowerCase();
+  if (!type.startsWith("multipart/form-data")) {
+    throw new BoardError("invalid", "Content-Type must be multipart/form-data.");
+  }
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    throw new BoardError("invalid", "附件请求格式无效。");
+  }
+  const surfaceValue = form.get("surface");
+  if (surfaceValue !== null && !isClipboardAssetSurface(surfaceValue)) {
+    throw new BoardError("invalid", "Unknown attachment surface.");
+  }
+  const surface = isClipboardAssetSurface(surfaceValue)
+    ? surfaceValue
+    : "description";
+  const files = form
+    .getAll("file")
+    .filter((entry): entry is File => entry instanceof File && entry.size > 0);
+  if (files.length === 0) {
+    throw new BoardError("invalid", "没有可保存的截图。");
+  }
+  if (files.length > CLIPBOARD_MAX_FILES) {
+    throw new BoardError(
+      "invalid",
+      `一次最多保存 ${CLIPBOARD_MAX_FILES} 张截图。`,
+    );
+  }
+  let total = 0;
+  const inputs: ClipboardAssetInput[] = [];
+  for (const file of files) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.byteLength > CLIPBOARD_IMAGE_LIMIT) {
+      throw new BoardError("invalid", "单张截图不能超过 10 MB。");
+    }
+    total += bytes.byteLength;
+    if (total > CLIPBOARD_TOTAL_LIMIT) {
+      throw new BoardError("invalid", "截图总大小不能超过 20 MB。");
+    }
+    inputs.push({ bytes });
+  }
+  const assets = await service.saveClipboardAssets(project, surface, inputs);
+  return json({ assets }, 201);
 }
 
 async function readJsonBody(request: Request): Promise<Record<string, unknown>> {

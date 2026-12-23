@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
+import {
+  CLIPBOARD_ASSET_MANIFEST,
+  CLIPBOARD_IMAGE_LIMIT,
+  readClipboardAssetManifest,
+  saveClipboardAssets,
+} from "../src/core/assets.ts";
 import { BoardStore } from "../src/core/store.ts";
 import { BoardError } from "../src/core/types.ts";
 import { cleanup, tempDir } from "./helpers.ts";
@@ -252,6 +259,170 @@ Explain the API.
     await expect(
       store.deleteComment(task.id, "c_missing"),
     ).rejects.toThrow("Comment c_missing not found");
+  });
+
+  test("stores pasted screenshots with a manifest record and reuses them", async () => {
+    const dir = await tempDir();
+    dirs.push(dir);
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+
+    const first = await saveClipboardAssets(
+      dir,
+      [{ bytes: png }],
+      { surface: "description", now: () => NOW },
+    );
+    expect(first).toHaveLength(1);
+    const asset = first[0]!;
+    expect(asset.path).toMatch(
+      /^\.taskboard\/assets\/screenshot-20261208-120000-[0-9a-f]{16}\.png$/,
+    );
+    expect(asset.createdAt).toBe(NOW);
+    expect(asset.type).toBe("image/png");
+    expect(asset.bytes).toBe(png.byteLength);
+    expect((await readFile(join(dir, asset.path))).equals(png)).toBe(true);
+
+    const manifest = JSON.parse(
+      await readFile(join(dir, CLIPBOARD_ASSET_MANIFEST), "utf8"),
+    );
+    expect(manifest).toEqual({
+      version: 1,
+      assets: [
+        {
+          path: asset.path,
+          createdAt: NOW,
+          sha256: asset.sha256,
+          bytes: png.byteLength,
+          type: "image/png",
+          source: "clipboard-description",
+        },
+      ],
+    });
+    expect(await readClipboardAssetManifest(dir)).toEqual([
+      {
+        path: asset.path,
+        createdAt: NOW,
+        sha256: asset.sha256,
+        bytes: png.byteLength,
+        type: "image/png",
+        source: "clipboard-description",
+      },
+    ]);
+
+    const again = await saveClipboardAssets(
+      dir,
+      [{ bytes: png }],
+      { surface: "comment", now: () => "2026-12-09T00:00:00.000Z" },
+    );
+    expect(again[0]!.path).toBe(asset.path);
+    expect(again[0]!.createdAt).toBe(NOW);
+    expect(
+      JSON.parse(await readFile(join(dir, CLIPBOARD_ASSET_MANIFEST), "utf8"))
+        .assets,
+    ).toHaveLength(1);
+  });
+
+  test("never overwrites a manual file with a matching name", async () => {
+    const dir = await tempDir();
+    dirs.push(dir);
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]);
+    const sha = createHash("sha256").update(png).digest("hex");
+    const manualPath = join(
+      dir,
+      ".taskboard",
+      "assets",
+      `screenshot-20261208-120000-${sha.slice(0, 16)}.png`,
+    );
+    await mkdir(join(dir, ".taskboard", "assets"), { recursive: true });
+    await writeFile(manualPath, "manual", "utf8");
+
+    const saved = await saveClipboardAssets(dir, [{ bytes: png }], {
+      surface: "description",
+      now: () => NOW,
+    });
+    expect(saved[0]!.path).not.toBe(
+      `.taskboard/assets/screenshot-20261208-120000-${sha.slice(0, 16)}.png`,
+    );
+    expect(saved[0]!.path).toMatch(
+      new RegExp(
+        `^\\.taskboard/assets/screenshot-20261208-120000-${sha.slice(0, 16)}-1\\.png$`,
+      ),
+    );
+    expect(await readFile(manualPath, "utf8")).toBe("manual");
+    expect((await readFile(join(dir, saved[0]!.path))).equals(png)).toBe(true);
+  });
+
+  test("rejects fake, oversized and over-total screenshots before writing", async () => {
+    const dir = await tempDir();
+    dirs.push(dir);
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 3]);
+
+    await expect(
+      saveClipboardAssets(dir, [{ bytes: Buffer.from("<html></html>") }], {
+        surface: "description",
+      }),
+    ).rejects.toThrow("PNG");
+    await expect(
+      saveClipboardAssets(
+        dir,
+        [{ bytes: Buffer.concat([png, Buffer.alloc(CLIPBOARD_IMAGE_LIMIT)]) }],
+        { surface: "description" },
+      ),
+    ).rejects.toThrow("10 MB");
+    const large = Buffer.concat([png, Buffer.alloc(7 * 1024 * 1024)]);
+    await expect(
+      saveClipboardAssets(
+        dir,
+        [{ bytes: large }, { bytes: large }, { bytes: large }],
+        { surface: "description" },
+      ),
+    ).rejects.toThrow("20 MB");
+    expect(await stat(join(dir, ".taskboard")).catch(() => null)).toBeNull();
+  });
+
+  test("refuses an assets directory linked outside the project", async () => {
+    const base = await tempDir();
+    dirs.push(base);
+    const project = join(base, "project");
+    const outside = join(base, "outside");
+    await mkdir(join(project, ".taskboard"), { recursive: true });
+    await mkdir(outside, { recursive: true });
+    let linked = false;
+    try {
+      await symlink(outside, join(project, ".taskboard", "assets"), "junction");
+      linked = true;
+    } catch {
+      // Creating a link can need privileges on some Windows setups.
+    }
+    if (!linked) return;
+
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 4]);
+    await expect(
+      saveClipboardAssets(project, [{ bytes: png }], { surface: "description" }),
+    ).rejects.toThrow("符号链接");
+    expect(await stat(join(outside, "manifest.json")).catch(() => null)).toBeNull();
+  });
+
+  test("rejects draft screenshot references in descriptions and comments", async () => {
+    const store = await makeStore();
+    await store.init("Drafts");
+    const pending = "![截图 1](.taskboard/assets/pending-abc.png)";
+    await expect(
+      store.createTask({ title: "New", description: pending }),
+    ).rejects.toThrow("尚未写入项目");
+    const task = await store.createTask({ title: "Existing" });
+    await expect(store.addComment(task.id, pending)).rejects.toThrow(
+      "尚未写入项目",
+    );
+    expect((await store.readTask(task.id)).comments).toHaveLength(0);
+
+    const saved = await store.createTask({
+      title: "Saved",
+      description: "![截图 1](.taskboard/assets/screenshot-20261208-120000-abcdef0123456789.png)",
+    });
+    expect(saved.description).toContain(".taskboard/assets/screenshot-");
   });
 
   test("does not create a board for an update on a missing file", async () => {

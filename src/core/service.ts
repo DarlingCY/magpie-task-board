@@ -1,4 +1,10 @@
 import { stat } from "node:fs/promises";
+import {
+  saveClipboardAssets,
+  type ClipboardAssetInput,
+  type ClipboardAssetSurface,
+  type SavedClipboardAsset,
+} from "./assets.ts";
 import { readProjectImageFile, type ProjectImage } from "./images.ts";
 import { BoardStore } from "./store.ts";
 import {
@@ -139,6 +145,23 @@ export class TaskBoardService {
   ): Promise<ProjectImage> {
     const resolved = await this.resolve(project);
     return readProjectImageFile(resolved.directory, path);
+  }
+
+  /**
+   * Validates and stores pasted screenshots in the resolved project. The
+   * caller has already authenticated the request; the multipart channel is
+   * separate from the JSON board payload.
+   */
+  async saveClipboardAssets(
+    project: string | undefined,
+    surface: ClipboardAssetSurface,
+    files: readonly ClipboardAssetInput[],
+  ): Promise<SavedClipboardAsset[]> {
+    const resolved = await this.resolve(project);
+    return saveClipboardAssets(resolved.directory, files, {
+      surface,
+      now: this.#now,
+    });
   }
 
   async getAllTasksBoard(): Promise<AllTasksBoardView> {

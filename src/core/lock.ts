@@ -2,6 +2,9 @@ import { mkdir, rm, stat } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BoardError } from "./types.ts";
 
+/** Lock directory shared by board writes and pasted-attachment writes. */
+export const BOARD_LOCK_NAME = ".taskboard.lock";
+
 const DEFAULT_TIMEOUT_MS = 5_000;
 const DEFAULT_STALE_MS = 30_000;
 

@@ -81,12 +81,26 @@ var package_default = {
 
 // src/core/store.ts
 import { setTimeout as sleep3 } from "node:timers/promises";
-import { mkdir as mkdir3, readFile as readFile2, rename as rename2, rm as rm3, stat as stat2, writeFile as writeFile2 } from "node:fs/promises";
-import { basename, join as join2, resolve as resolve2 } from "node:path";
+import { mkdir as mkdir4, readFile as readFile4, rename as rename3, rm as rm4, stat as stat3, writeFile as writeFile3 } from "node:fs/promises";
+import { basename, join as join3, resolve as resolve3 } from "node:path";
 
-// src/core/lock.ts
-import { mkdir, rm, stat } from "node:fs/promises";
-import { setTimeout as sleep } from "node:timers/promises";
+// src/core/assets.ts
+import { createHash } from "node:crypto";
+import {
+  link,
+  lstat,
+  mkdir as mkdir2,
+  readFile as readFile2,
+  realpath as realpath2,
+  rename,
+  rm as rm2,
+  writeFile
+} from "node:fs/promises";
+import { isAbsolute as isAbsolute2, join, relative as relative2 } from "node:path";
+
+// src/core/images.ts
+import { readFile, realpath, stat } from "node:fs/promises";
+import { isAbsolute, relative, resolve } from "node:path";
 
 // src/core/types.ts
 var TASK_STATUSES = ["confirm", "todo", "in-progress"];
@@ -130,7 +144,145 @@ function groupColumns(tasks) {
   }));
 }
 
+// src/core/images.ts
+var PROJECT_IMAGE_LIMIT = 20 * 1024 * 1024;
+var MAX_PATH_LENGTH = 2048;
+var CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+var PROTOCOL = /^[a-z][a-z0-9+.-]*:/i;
+var DRIVE = /^[a-z]:/i;
+function normalizeProjectImagePath(raw) {
+  const value = String(raw ?? "").trim();
+  if (!value)
+    throw new BoardError("invalid", "图片路径不能为空。");
+  let decoded;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    throw new BoardError("invalid", "图片路径编码无效。");
+  }
+  if (decoded.length > MAX_PATH_LENGTH)
+    throw new BoardError("invalid", "图片路径过长。");
+  if (CONTROL_CHARACTERS.test(decoded))
+    throw new BoardError("invalid", "图片路径包含非法字符。");
+  if (decoded.startsWith("/") || decoded.startsWith("\\") || DRIVE.test(decoded) || PROTOCOL.test(decoded)) {
+    throw new BoardError("invalid", "图片路径必须是项目内的相对路径。");
+  }
+  const segments = decoded.split(/[\\/]+/).filter(Boolean);
+  if (segments.length === 0)
+    throw new BoardError("invalid", "图片路径不能为空。");
+  for (const segment of segments) {
+    if (segment === "." || segment === "..") {
+      throw new BoardError("invalid", "图片路径不能包含 . 或 .. 目录。");
+    }
+    if (segment.includes(":"))
+      throw new BoardError("invalid", "图片路径包含非法字符。");
+  }
+  return segments.join("/");
+}
+async function readProjectImageFile(directory, rawPath) {
+  const relativePath = normalizeProjectImagePath(rawPath);
+  let root;
+  try {
+    root = await realpath(directory);
+  } catch {
+    throw new BoardError("not_found", "项目目录不存在。");
+  }
+  const candidate = resolve(root, relativePath);
+  let real;
+  try {
+    real = await realpath(candidate);
+  } catch {
+    throw new BoardError("not_found", "图片不存在。");
+  }
+  const inside = relative(root, real);
+  if (!inside || isAbsolute(inside) || inside.split(/[\\/]/).includes("..")) {
+    throw new BoardError("invalid", "图片路径超出项目目录。");
+  }
+  const info = await stat(real);
+  if (!info.isFile())
+    throw new BoardError("not_found", "图片不存在。");
+  if (info.size > PROJECT_IMAGE_LIMIT)
+    throw new BoardError("invalid", "图片文件超过 20 MB。");
+  const bytes = await readFile(real);
+  if (bytes.byteLength > PROJECT_IMAGE_LIMIT) {
+    throw new BoardError("invalid", "图片文件超过 20 MB。");
+  }
+  const kind = sniffImage(bytes);
+  if (!kind) {
+    throw new BoardError("invalid", "只支持 PNG、JPEG、GIF、WebP 和 SVG 图片。");
+  }
+  return { bytes, type: kind.type, svg: kind.svg };
+}
+var PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+function sniffImage(bytes) {
+  if (startsWith(bytes, PNG_SIGNATURE)) {
+    return { type: "image/png", svg: false };
+  }
+  if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) {
+    return { type: "image/jpeg", svg: false };
+  }
+  if (ascii(bytes, 0, 6) === "GIF87a" || ascii(bytes, 0, 6) === "GIF89a") {
+    return { type: "image/gif", svg: false };
+  }
+  if (ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 4) === "WEBP") {
+    return { type: "image/webp", svg: false };
+  }
+  if (looksLikeSvg(bytes))
+    return { type: "image/svg+xml", svg: true };
+  return null;
+}
+function looksLikeSvg(bytes) {
+  const head = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, 4096));
+  let rest = head.replace(/^\uFEFF/, "").trimStart();
+  for (;; ) {
+    if (rest.startsWith("<?xml")) {
+      const end = rest.indexOf("?>");
+      if (end === -1)
+        return false;
+      rest = rest.slice(end + 2).trimStart();
+      continue;
+    }
+    if (rest.startsWith("<!--")) {
+      const end = rest.indexOf("-->");
+      if (end === -1)
+        return false;
+      rest = rest.slice(end + 3).trimStart();
+      continue;
+    }
+    if (/^<!DOCTYPE\b/i.test(rest)) {
+      const end = rest.indexOf(">");
+      if (end === -1)
+        return false;
+      rest = rest.slice(end + 1).trimStart();
+      continue;
+    }
+    return /^<svg(?:\s|>|\/)/i.test(rest);
+  }
+}
+function ascii(bytes, start, length) {
+  if (bytes.length < start + length)
+    return "";
+  let text = "";
+  for (let index = start;index < start + length; index += 1) {
+    text += String.fromCharCode(bytes[index] ?? 0);
+  }
+  return text;
+}
+function startsWith(bytes, signature) {
+  if (bytes.length < signature.length)
+    return false;
+  return signature.every((byte, index) => bytes[index] === byte);
+}
+
+// src/core/json.ts
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 // src/core/lock.ts
+import { mkdir, rm, stat as stat2 } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+var BOARD_LOCK_NAME = ".taskboard.lock";
 var DEFAULT_TIMEOUT_MS = 5000;
 var DEFAULT_STALE_MS = 30000;
 function isExists(error) {
@@ -151,7 +303,7 @@ async function withLock(lockPath, run, options = {}) {
         throw error;
       let age = 0;
       try {
-        age = Date.now() - (await stat(lockPath)).mtimeMs;
+        age = Date.now() - (await stat2(lockPath)).mtimeMs;
       } catch {
         age = 0;
       }
@@ -172,18 +324,297 @@ async function withLock(lockPath, run, options = {}) {
   }
 }
 
-// src/core/numbering.ts
-import { mkdir as mkdir2, readFile, rename, rm as rm2, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { setTimeout as sleep2 } from "node:timers/promises";
-
-// src/core/json.ts
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+// src/core/assets.ts
+var CLIPBOARD_ASSET_DIR = ".taskboard/assets";
+var CLIPBOARD_ASSET_MANIFEST = `${CLIPBOARD_ASSET_DIR}/manifest.json`;
+var PENDING_ASSET_PREFIX = `${CLIPBOARD_ASSET_DIR}/pending-`;
+var CLIPBOARD_IMAGE_LIMIT = 10 * 1024 * 1024;
+var CLIPBOARD_TOTAL_LIMIT = 20 * 1024 * 1024;
+var CLIPBOARD_MAX_FILES = 8;
+var CLIPBOARD_REQUEST_LIMIT = 24 * 1024 * 1024;
+var MANIFEST_VERSION = 1;
+var MANIFEST_FILE = "manifest.json";
+var MANAGED_NAME = /^screenshot-[A-Za-z0-9-]+-[0-9a-f]{16}(?:-\d+)?\.(?:png|jpg|gif|webp)$/;
+var EXTENSIONS = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp"
+};
+function isClipboardAssetSurface(value) {
+  return value === "description" || value === "comment";
+}
+function assertNoPendingAssetRefs(text) {
+  if (/!\[[^\]]*\]\([^)]*\.taskboard[\\/]assets[\\/]pending-[^)]*\)/i.test(text)) {
+    throw new BoardError("invalid", "截图尚未写入项目，请重新保存后再试。");
+  }
+}
+async function saveClipboardAssets(directory, inputs, options) {
+  if (inputs.length === 0) {
+    throw new BoardError("invalid", "没有可保存的截图。");
+  }
+  if (inputs.length > CLIPBOARD_MAX_FILES) {
+    throw new BoardError("invalid", `一次最多保存 ${CLIPBOARD_MAX_FILES} 张截图。`);
+  }
+  let root;
+  try {
+    root = await realpath2(directory);
+  } catch {
+    throw new BoardError("not_found", "项目目录不存在。");
+  }
+  let total = 0;
+  const prepared = inputs.map((input) => {
+    const bytes = input.bytes;
+    if (bytes.byteLength === 0) {
+      throw new BoardError("invalid", "截图内容为空。");
+    }
+    if (bytes.byteLength > CLIPBOARD_IMAGE_LIMIT) {
+      throw new BoardError("invalid", "单张截图不能超过 10 MB。");
+    }
+    total += bytes.byteLength;
+    if (total > CLIPBOARD_TOTAL_LIMIT) {
+      throw new BoardError("invalid", "截图总大小不能超过 20 MB。");
+    }
+    const kind = sniffImage(bytes);
+    if (!kind) {
+      throw new BoardError("invalid", "只支持粘贴 PNG、JPEG、GIF 或 WebP 图片。");
+    }
+    if (kind.svg) {
+      throw new BoardError("invalid", "不支持粘贴 SVG 图片。");
+    }
+    const extension = EXTENSIONS[kind.type];
+    if (!extension) {
+      throw new BoardError("invalid", "只支持粘贴 PNG、JPEG、GIF 或 WebP 图片。");
+    }
+    return {
+      bytes,
+      type: kind.type,
+      extension,
+      sha256: createHash("sha256").update(bytes).digest("hex")
+    };
+  });
+  const now = options.now ?? (() => new Date().toISOString());
+  const source = `clipboard-${options.surface}`;
+  return withLock(join(root, BOARD_LOCK_NAME), async () => {
+    const { assetsDir, manifestPath } = await ensureManagedDirectory(root);
+    const entries = await readManifest(manifestPath);
+    const bySha = new Map;
+    for (const entry of entries) {
+      if (entry.sha256 && !bySha.has(entry.sha256))
+        bySha.set(entry.sha256, entry);
+    }
+    const created = [];
+    const saved = [];
+    try {
+      for (const item of prepared) {
+        const reusable = bySha.get(item.sha256);
+        if (reusable) {
+          const file = join(root, reusable.path);
+          const info = await lstatOrNull(file);
+          if (info?.isFile() && !info.isSymbolicLink() && info.size === item.bytes.byteLength && await fileSha256(file) === item.sha256) {
+            saved.push({
+              path: reusable.path,
+              createdAt: reusable.createdAt,
+              sha256: reusable.sha256,
+              bytes: reusable.bytes,
+              type: reusable.type
+            });
+            continue;
+          }
+          const index = entries.indexOf(reusable);
+          if (index >= 0)
+            entries.splice(index, 1);
+          bySha.delete(reusable.sha256);
+        }
+        const createdAt = now();
+        const base = `screenshot-${stampFor(createdAt)}-${item.sha256.slice(0, 16)}`;
+        const path = await writeAssetFile(assetsDir, entries, base, item.extension, item.bytes);
+        created.push(path);
+        const entry = {
+          path,
+          createdAt,
+          sha256: item.sha256,
+          bytes: item.bytes.byteLength,
+          type: item.type,
+          source
+        };
+        entries.push(entry);
+        bySha.set(item.sha256, entry);
+        saved.push({
+          path: entry.path,
+          createdAt: entry.createdAt,
+          sha256: entry.sha256,
+          bytes: entry.bytes,
+          type: entry.type
+        });
+      }
+      await writeManifest(manifestPath, entries);
+      return saved;
+    } catch (error) {
+      await Promise.all(created.map((path) => rm2(join(root, path), { force: true }).catch(() => {})));
+      throw error;
+    }
+  }, { what: "attachment", timeoutMs: 15000 });
+}
+async function ensureManagedDirectory(root) {
+  const taskboardDir = join(root, ".taskboard");
+  const assetsDir = join(taskboardDir, "assets");
+  const manifestPath = join(assetsDir, MANIFEST_FILE);
+  await rejectLinkedDirectory(taskboardDir, "附件目录");
+  await ensureDirectory(taskboardDir, "附件目录");
+  await rejectLinkedDirectory(taskboardDir, "附件目录");
+  await ensureDirectory(assetsDir, "附件目录");
+  await rejectLinkedDirectory(assetsDir, "附件目录");
+  let realAssets;
+  try {
+    realAssets = await realpath2(assetsDir);
+  } catch (error) {
+    throw new BoardError("io", `无法读取附件目录：${errorMessage(error)}`);
+  }
+  const inside = relative2(root, realAssets);
+  if (!inside || isAbsolute2(inside) || inside.split(/[\\/]/).includes("..")) {
+    throw new BoardError("invalid", "附件目录超出项目目录。");
+  }
+  const manifestInfo = await lstatOrNull(manifestPath);
+  if (manifestInfo?.isSymbolicLink()) {
+    throw new BoardError("invalid", "附件记录不能是符号链接。");
+  }
+  return { assetsDir, manifestPath };
+}
+async function ensureDirectory(path, label) {
+  try {
+    await mkdir2(path, { recursive: true });
+  } catch (error) {
+    throw new BoardError("io", `无法创建${label}：${errorMessage(error)}`);
+  }
+}
+async function rejectLinkedDirectory(path, label) {
+  const info = await lstatOrNull(path);
+  if (info?.isSymbolicLink()) {
+    throw new BoardError("invalid", `${label}不能是符号链接。`);
+  }
+}
+async function writeAssetFile(assetsDir, entries, base, extension, bytes) {
+  const recorded = new Set(entries.map((entry) => entry.path));
+  for (let attempt = 0;attempt < 100; attempt += 1) {
+    const fileName = attempt === 0 ? `${base}.${extension}` : `${base}-${attempt}.${extension}`;
+    const path = `${CLIPBOARD_ASSET_DIR}/${fileName}`;
+    if (recorded.has(path))
+      continue;
+    const target = join(assetsDir, fileName);
+    const existing = await lstatOrNull(target);
+    if (existing)
+      continue;
+    const temp = join(assetsDir, `.${fileName}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
+    try {
+      await writeFile(temp, bytes, { flag: "wx" });
+      await link(temp, target);
+      return path;
+    } catch (error) {
+      if (error?.code === "EEXIST")
+        continue;
+      throw new BoardError("io", `无法写入截图：${errorMessage(error)}`);
+    } finally {
+      await rm2(temp, { force: true }).catch(() => {});
+    }
+  }
+  throw new BoardError("io", "无法生成不冲突的截图文件名。");
+}
+async function readManifest(manifestPath) {
+  let text;
+  try {
+    text = await readFile2(manifestPath, "utf8");
+  } catch (error) {
+    if (isMissing(error))
+      return [];
+    throw new BoardError("io", `无法读取附件记录：${errorMessage(error)}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (!isRecord(parsed) || parsed.version !== MANIFEST_VERSION)
+    return [];
+  if (!Array.isArray(parsed.assets))
+    return [];
+  const entries = [];
+  for (const item of parsed.assets) {
+    if (!isRecord(item))
+      continue;
+    if (typeof item.path !== "string")
+      continue;
+    const path = item.path.trim().replace(/\\/g, "/");
+    if (!path.startsWith(`${CLIPBOARD_ASSET_DIR}/`) || path.includes("/../") || path.includes("\x00")) {
+      continue;
+    }
+    const name = path.slice(CLIPBOARD_ASSET_DIR.length + 1);
+    if (!name || !MANAGED_NAME.test(name))
+      continue;
+    entries.push({
+      path,
+      createdAt: typeof item.createdAt === "string" ? item.createdAt : "",
+      sha256: typeof item.sha256 === "string" ? item.sha256 : "",
+      bytes: typeof item.bytes === "number" && Number.isFinite(item.bytes) ? item.bytes : 0,
+      type: typeof item.type === "string" ? item.type : "",
+      source: typeof item.source === "string" ? item.source : "clipboard"
+    });
+  }
+  return entries;
+}
+async function writeManifest(manifestPath, entries) {
+  const content = `${JSON.stringify({ version: MANIFEST_VERSION, assets: entries }, null, 2)}
+`;
+  const temp = `${manifestPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    await writeFile(temp, content, "utf8");
+    await rename(temp, manifestPath);
+  } catch (error) {
+    await rm2(temp, { force: true }).catch(() => {});
+    throw new BoardError("io", `无法写入附件记录：${errorMessage(error)}`);
+  }
+}
+async function fileSha256(path) {
+  const bytes = await readFile2(path);
+  return createHash("sha256").update(bytes).digest("hex");
+}
+function stampFor(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime()))
+    return "unknown";
+  const pad = (value) => String(value).padStart(2, "0");
+  return [
+    date.getUTCFullYear(),
+    pad(date.getUTCMonth() + 1),
+    pad(date.getUTCDate()),
+    "-",
+    pad(date.getUTCHours()),
+    pad(date.getUTCMinutes()),
+    pad(date.getUTCSeconds())
+  ].join("");
+}
+async function lstatOrNull(path) {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (isMissing(error))
+      return null;
+    throw new BoardError("io", `无法检查附件路径：${errorMessage(error)}`);
+  }
+}
+function isMissing(error) {
+  return error?.code === "ENOENT";
+}
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 // src/core/numbering.ts
+import { mkdir as mkdir3, readFile as readFile3, rename as rename2, rm as rm3, writeFile as writeFile2 } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join as join2, resolve as resolve2 } from "node:path";
+import { setTimeout as sleep2 } from "node:timers/promises";
 var BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
 var MAX_DAILY_SERIAL = 9999;
 var DEFAULT_LOCK_TIMEOUT_MS = 5000;
@@ -192,8 +623,8 @@ var NUMBERING_FILE_ENV = "TASKBOARD_NUMBERING_FILE";
 function defaultNumberingFile() {
   const configured = process.env[NUMBERING_FILE_ENV]?.trim();
   if (configured)
-    return resolve(configured);
-  return join(homedir(), ".config", "magpie", "magpie-task-board", NUMBERING_FILE_NAME);
+    return resolve2(configured);
+  return join2(homedir(), ".config", "magpie", "magpie-task-board", NUMBERING_FILE_NAME);
 }
 function beijingDate(now) {
   const time = Date.parse(now);
@@ -226,13 +657,13 @@ class TaskNumberSequence {
   #now;
   #lockTimeoutMs;
   constructor(options) {
-    this.file = resolve(options.file ?? defaultNumberingFile());
+    this.file = resolve2(options.file ?? defaultNumberingFile());
     this.#now = options.now;
     this.#lockTimeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
   }
   async next() {
     try {
-      await mkdir2(dirname(this.file), { recursive: true });
+      await mkdir3(dirname(this.file), { recursive: true });
     } catch (error) {
       throw new BoardError("io", `Cannot prepare the task numbering state ${this.file}: ${error.message}`);
     }
@@ -254,7 +685,7 @@ class TaskNumberSequence {
   async#read() {
     let raw;
     try {
-      raw = await readFile(this.file, "utf8");
+      raw = await readFile3(this.file, "utf8");
     } catch (error) {
       if (error?.code === "ENOENT")
         return null;
@@ -274,15 +705,15 @@ class TaskNumberSequence {
   }
   async#write(state) {
     const temp = `${this.file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-    await writeFile(temp, `${JSON.stringify(state, null, 2)}
+    await writeFile2(temp, `${JSON.stringify(state, null, 2)}
 `, "utf8");
     for (let attempt = 0;attempt < 8; attempt += 1) {
       try {
-        await rename(temp, this.file);
+        await rename2(temp, this.file);
         return;
       } catch (error) {
         if (attempt === 7) {
-          await rm2(temp, { force: true }).catch(() => {});
+          await rm3(temp, { force: true }).catch(() => {});
           throw new BoardError("io", `Cannot write the task numbering state ${this.file}: ${error.message}`);
         }
         await sleep2(15 * (attempt + 1));
@@ -647,7 +1078,6 @@ function serializeTask(task) {
 }
 
 // src/core/store.ts
-var LOCK_NAME = ".taskboard.lock";
 var LOCK_TIMEOUT_MS = 5000;
 var DEFAULT_TITLE2 = "Task Board";
 
@@ -658,8 +1088,8 @@ class BoardStore {
   #lockTimeoutMs;
   #sequence;
   constructor(directory, options = {}) {
-    this.directory = resolve2(directory);
-    this.filePath = join2(this.directory, BOARD_FILE_NAME);
+    this.directory = resolve3(directory);
+    this.filePath = join3(this.directory, BOARD_FILE_NAME);
     this.#now = options.now ?? (() => new Date().toISOString());
     this.#lockTimeoutMs = options.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
     this.#sequence = new TaskNumberSequence({
@@ -670,10 +1100,10 @@ class BoardStore {
   }
   async exists() {
     try {
-      const info = await stat2(this.filePath);
+      const info = await stat3(this.filePath);
       return info.isFile();
     } catch (error) {
-      if (isMissing(error))
+      if (isMissing2(error))
         return false;
       throw error;
     }
@@ -690,7 +1120,7 @@ class BoardStore {
     return text === null ? { board: createEmptyBoard(this.#defaultTitle()), exists: false } : { board: parseBoard(text, { now: this.#now() }), exists: true };
   }
   async init(title = this.#defaultTitle()) {
-    await mkdir3(this.directory, { recursive: true });
+    await mkdir4(this.directory, { recursive: true });
     return this.#withLock(async () => {
       const text = await this.#readRaw();
       if (text !== null)
@@ -837,7 +1267,7 @@ class BoardStore {
     }, false);
   }
   async#transaction(mutate, createIfMissing = true) {
-    await mkdir3(this.directory, { recursive: true });
+    await mkdir4(this.directory, { recursive: true });
     return this.#withLock(async () => {
       const text = await this.#readRaw();
       if (text === null && !createIfMissing) {
@@ -852,30 +1282,30 @@ class BoardStore {
     });
   }
   async#withLock(run) {
-    return withLock(join2(this.directory, LOCK_NAME), run, {
+    return withLock(join3(this.directory, BOARD_LOCK_NAME), run, {
       what: "board",
       timeoutMs: this.#lockTimeoutMs
     });
   }
   async#readRaw() {
     try {
-      return await readFile2(this.filePath, "utf8");
+      return await readFile4(this.filePath, "utf8");
     } catch (error) {
-      if (isMissing(error))
+      if (isMissing2(error))
         return null;
       throw new BoardError("io", `Cannot read ${this.filePath}: ${error.message}`);
     }
   }
   async#writeAtomic(content) {
     const temp = `${this.filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-    await writeFile2(temp, content, "utf8");
+    await writeFile3(temp, content, "utf8");
     for (let attempt = 0;attempt < 8; attempt += 1) {
       try {
-        await rename2(temp, this.filePath);
+        await rename3(temp, this.filePath);
         return;
       } catch (error) {
         if (attempt === 7) {
-          await rm3(temp, { force: true }).catch(() => {});
+          await rm4(temp, { force: true }).catch(() => {});
           throw new BoardError("io", `Cannot replace ${this.filePath}: ${error.message}`);
         }
         await sleep3(15 * (attempt + 1));
@@ -901,151 +1331,21 @@ function findTask(board, taskId) {
   return task;
 }
 function normalizeBody(value) {
-  return value.replace(/\r\n?/g, `
+  const text = value.replace(/\r\n?/g, `
 `).trim();
+  assertNoPendingAssetRefs(text);
+  return text;
 }
-function isMissing(error) {
+function isMissing2(error) {
   return error?.code === "ENOENT";
 }
 
 // src/core/service.ts
 import { stat as stat5 } from "node:fs/promises";
 
-// src/core/images.ts
-import { readFile as readFile3, realpath, stat as stat3 } from "node:fs/promises";
-import { isAbsolute, relative, resolve as resolve3 } from "node:path";
-var PROJECT_IMAGE_LIMIT = 20 * 1024 * 1024;
-var MAX_PATH_LENGTH = 2048;
-var CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
-var PROTOCOL = /^[a-z][a-z0-9+.-]*:/i;
-var DRIVE = /^[a-z]:/i;
-function normalizeProjectImagePath(raw) {
-  const value = String(raw ?? "").trim();
-  if (!value)
-    throw new BoardError("invalid", "图片路径不能为空。");
-  let decoded;
-  try {
-    decoded = decodeURIComponent(value);
-  } catch {
-    throw new BoardError("invalid", "图片路径编码无效。");
-  }
-  if (decoded.length > MAX_PATH_LENGTH)
-    throw new BoardError("invalid", "图片路径过长。");
-  if (CONTROL_CHARACTERS.test(decoded))
-    throw new BoardError("invalid", "图片路径包含非法字符。");
-  if (decoded.startsWith("/") || decoded.startsWith("\\") || DRIVE.test(decoded) || PROTOCOL.test(decoded)) {
-    throw new BoardError("invalid", "图片路径必须是项目内的相对路径。");
-  }
-  const segments = decoded.split(/[\\/]+/).filter(Boolean);
-  if (segments.length === 0)
-    throw new BoardError("invalid", "图片路径不能为空。");
-  for (const segment of segments) {
-    if (segment === "." || segment === "..") {
-      throw new BoardError("invalid", "图片路径不能包含 . 或 .. 目录。");
-    }
-    if (segment.includes(":"))
-      throw new BoardError("invalid", "图片路径包含非法字符。");
-  }
-  return segments.join("/");
-}
-async function readProjectImageFile(directory, rawPath) {
-  const relativePath = normalizeProjectImagePath(rawPath);
-  let root;
-  try {
-    root = await realpath(directory);
-  } catch {
-    throw new BoardError("not_found", "项目目录不存在。");
-  }
-  const candidate = resolve3(root, relativePath);
-  let real;
-  try {
-    real = await realpath(candidate);
-  } catch {
-    throw new BoardError("not_found", "图片不存在。");
-  }
-  const inside = relative(root, real);
-  if (!inside || isAbsolute(inside) || inside.split(/[\\/]/).includes("..")) {
-    throw new BoardError("invalid", "图片路径超出项目目录。");
-  }
-  const info = await stat3(real);
-  if (!info.isFile())
-    throw new BoardError("not_found", "图片不存在。");
-  if (info.size > PROJECT_IMAGE_LIMIT)
-    throw new BoardError("invalid", "图片文件超过 20 MB。");
-  const bytes = await readFile3(real);
-  if (bytes.byteLength > PROJECT_IMAGE_LIMIT) {
-    throw new BoardError("invalid", "图片文件超过 20 MB。");
-  }
-  const kind = sniffImage(bytes);
-  if (!kind) {
-    throw new BoardError("invalid", "只支持 PNG、JPEG、GIF、WebP 和 SVG 图片。");
-  }
-  return { bytes, type: kind.type, svg: kind.svg };
-}
-var PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
-function sniffImage(bytes) {
-  if (startsWith(bytes, PNG_SIGNATURE)) {
-    return { type: "image/png", svg: false };
-  }
-  if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) {
-    return { type: "image/jpeg", svg: false };
-  }
-  if (ascii(bytes, 0, 6) === "GIF87a" || ascii(bytes, 0, 6) === "GIF89a") {
-    return { type: "image/gif", svg: false };
-  }
-  if (ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 4) === "WEBP") {
-    return { type: "image/webp", svg: false };
-  }
-  if (looksLikeSvg(bytes))
-    return { type: "image/svg+xml", svg: true };
-  return null;
-}
-function looksLikeSvg(bytes) {
-  const head = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, 4096));
-  let rest = head.replace(/^\uFEFF/, "").trimStart();
-  for (;; ) {
-    if (rest.startsWith("<?xml")) {
-      const end = rest.indexOf("?>");
-      if (end === -1)
-        return false;
-      rest = rest.slice(end + 2).trimStart();
-      continue;
-    }
-    if (rest.startsWith("<!--")) {
-      const end = rest.indexOf("-->");
-      if (end === -1)
-        return false;
-      rest = rest.slice(end + 3).trimStart();
-      continue;
-    }
-    if (/^<!DOCTYPE\b/i.test(rest)) {
-      const end = rest.indexOf(">");
-      if (end === -1)
-        return false;
-      rest = rest.slice(end + 1).trimStart();
-      continue;
-    }
-    return /^<svg(?:\s|>|\/)/i.test(rest);
-  }
-}
-function ascii(bytes, start, length) {
-  if (bytes.length < start + length)
-    return "";
-  let text = "";
-  for (let index = start;index < start + length; index += 1) {
-    text += String.fromCharCode(bytes[index] ?? 0);
-  }
-  return text;
-}
-function startsWith(bytes, signature) {
-  if (bytes.length < signature.length)
-    return false;
-  return signature.every((byte, index) => bytes[index] === byte);
-}
-
 // src/core/projects.ts
-import { mkdir as mkdir4, readdir, readFile as readFile4, rename as rename3, rm as rm4, stat as stat4, writeFile as writeFile3 } from "node:fs/promises";
-import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute2, join as join3, resolve as resolve4 } from "node:path";
+import { mkdir as mkdir5, readdir, readFile as readFile5, rename as rename4, rm as rm5, stat as stat4, writeFile as writeFile4 } from "node:fs/promises";
+import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute3, join as join4, resolve as resolve4 } from "node:path";
 var MAX_PARSE_BYTES = 4 * 1024 * 1024;
 var MAX_MIGRATED_PROJECTS = 200;
 var MIGRATION_DEPTH = 2;
@@ -1097,7 +1397,7 @@ class ProjectRegistry {
     const value = directory.trim();
     if (!value)
       throw new BoardError("invalid", "Project folder is required.");
-    if (!isAbsolute2(value)) {
+    if (!isAbsolute3(value)) {
       throw new BoardError("invalid", "Project folder must be an absolute path.");
     }
     const target = resolve4(value);
@@ -1132,7 +1432,7 @@ class ProjectRegistry {
     const byId = this.#entries.find((entry) => entry.id === value) ?? this.#entries.find((entry) => entry.id.toLowerCase() === value.toLowerCase());
     if (byId)
       return byId;
-    if (isAbsolute2(value) || basename2(value) === BOARD_FILE_NAME) {
+    if (isAbsolute3(value) || basename2(value) === BOARD_FILE_NAME) {
       const target = basename2(value) === BOARD_FILE_NAME ? dirname2(value) : resolve4(value);
       const byPath = this.#byDirectory(target);
       if (byPath)
@@ -1177,7 +1477,7 @@ class ProjectRegistry {
       return;
     let raw;
     try {
-      raw = await readFile4(this.file, "utf8");
+      raw = await readFile5(this.file, "utf8");
     } catch (error) {
       if (error?.code === "ENOENT")
         return;
@@ -1201,7 +1501,7 @@ class ProjectRegistry {
       const directory = typeof record.directory === "string" ? record.directory.trim() : "";
       if (!directory)
         continue;
-      const resolved = isAbsolute2(directory) ? resolve4(directory) : resolve4(dirname2(this.file), directory);
+      const resolved = isAbsolute3(directory) ? resolve4(directory) : resolve4(dirname2(this.file), directory);
       const id = typeof record.id === "string" && record.id.trim() ? record.id.trim() : projectSlug(resolved);
       this.#entries.push({
         id: uniqueId(id, this.#entries),
@@ -1212,7 +1512,7 @@ class ProjectRegistry {
   async#save() {
     if (!this.file)
       return;
-    await mkdir4(dirname2(this.file), { recursive: true });
+    await mkdir5(dirname2(this.file), { recursive: true });
     const body = `${JSON.stringify({
       projects: this.#entries.map(({ id, directory }) => ({ id, directory }))
     }, null, 2)}
@@ -1228,7 +1528,7 @@ async function migrateWorkspace(options) {
     return false;
   let root = null;
   try {
-    const parsed = JSON.parse(await readFile4(workspaceFile, "utf8"));
+    const parsed = JSON.parse(await readFile5(workspaceFile, "utf8"));
     const value = parsed && typeof parsed === "object" && !Array.isArray(parsed) && "root" in parsed ? parsed.root : undefined;
     if (typeof value === "string" && value.trim())
       root = resolve4(value.trim());
@@ -1245,10 +1545,10 @@ async function migrateWorkspace(options) {
       directory
     });
   }
-  await mkdir4(dirname2(resolve4(projectsFile)), { recursive: true });
+  await mkdir5(dirname2(resolve4(projectsFile)), { recursive: true });
   await writeFileAtomic(resolve4(projectsFile), `${JSON.stringify({ projects: entries.map(({ id, directory }) => ({ id, directory })) }, null, 2)}
 `);
-  await rm4(workspaceFile, { force: true }).catch(() => {});
+  await rm5(workspaceFile, { force: true }).catch(() => {});
   return true;
 }
 async function discoverBoards(root) {
@@ -1256,7 +1556,7 @@ async function discoverBoards(root) {
   const visit = async (directory, depth) => {
     if (found.length >= MAX_MIGRATED_PROJECTS)
       return;
-    if (await fileExists(join3(directory, BOARD_FILE_NAME))) {
+    if (await fileExists(join4(directory, BOARD_FILE_NAME))) {
       found.push(directory);
     }
     if (depth >= MIGRATION_DEPTH || found.length >= MAX_MIGRATED_PROJECTS)
@@ -1273,7 +1573,7 @@ async function discoverBoards(root) {
         continue;
       if (entry.name.startsWith(".") || SKIP_DIRS[entry.name.toLowerCase()])
         continue;
-      await visit(join3(directory, entry.name), depth + 1);
+      await visit(join4(directory, entry.name), depth + 1);
       if (found.length >= MAX_MIGRATED_PROJECTS)
         return;
     }
@@ -1300,7 +1600,7 @@ async function describeProject(entry) {
     const info = await stat4(store.filePath);
     updatedAt = info.mtime.toISOString();
     if (info.size <= MAX_PARSE_BYTES) {
-      const source = await readFile4(store.filePath, "utf8");
+      const source = await readFile5(store.filePath, "utf8");
       board = parseBoard(source);
       title = parseBoardTitle(source);
     }
@@ -1316,9 +1616,9 @@ async function describeProject(entry) {
 }
 async function projectTitle(entry) {
   try {
-    const info = await stat4(join3(entry.directory, BOARD_FILE_NAME));
+    const info = await stat4(join4(entry.directory, BOARD_FILE_NAME));
     if (info.size <= MAX_PARSE_BYTES) {
-      const title = parseBoardTitle(await readFile4(join3(entry.directory, BOARD_FILE_NAME), "utf8"));
+      const title = parseBoardTitle(await readFile5(join4(entry.directory, BOARD_FILE_NAME), "utf8"));
       if (title)
         return title;
     }
@@ -1341,11 +1641,11 @@ function pathKey(path) {
 }
 async function writeFileAtomic(file, body) {
   const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  await writeFile3(temp, body, "utf8");
+  await writeFile4(temp, body, "utf8");
   try {
-    await rename3(temp, file);
+    await rename4(temp, file);
   } catch (error) {
-    await rm4(temp, { force: true }).catch(() => {});
+    await rm5(temp, { force: true }).catch(() => {});
     throw new BoardError("io", `Cannot write ${file}: ${error.message}`);
   }
 }
@@ -1457,6 +1757,13 @@ class TaskBoardService {
   async readProjectImage(project, path) {
     const resolved = await this.resolve(project);
     return readProjectImageFile(resolved.directory, path);
+  }
+  async saveClipboardAssets(project, surface, files) {
+    const resolved = await this.resolve(project);
+    return saveClipboardAssets(resolved.directory, files, {
+      surface,
+      now: this.#now
+    });
   }
   async getAllTasksBoard() {
     const projects = await this.listProjects();
@@ -2110,7 +2417,7 @@ async function runMcpServer(options, io = { input: process.stdin, output: proces
 
 // src/server/app.ts
 import { timingSafeEqual } from "node:crypto";
-import { readFile as readFile5 } from "node:fs/promises";
+import { readFile as readFile6 } from "node:fs/promises";
 import { createServer } from "node:http";
 
 // src/mcp/http.ts
@@ -2575,22 +2882,28 @@ async function respond(incoming, outgoing, handler) {
     outgoing.setHeader("content-length", String(payload.byteLength));
     outgoing.end(payload);
   } catch (error) {
-    console.error("[taskboard] request failed", error);
-    if (!outgoing.headersSent) {
-      outgoing.statusCode = 500;
-      outgoing.setHeader("content-type", "application/json; charset=utf-8");
-    }
-    outgoing.end(JSON.stringify({ error: "Internal server error." }));
+    const response = errorResponse2(error);
+    outgoing.statusCode = response.status;
+    for (const [key, value] of response.headers)
+      outgoing.setHeader(key, value);
+    outgoing.end(Buffer.from(await response.arrayBuffer()));
   }
 }
 async function readBody(incoming) {
   if (incoming.method === "GET" || incoming.method === "HEAD")
-    return "";
+    return new Uint8Array;
+  const isAttachment = (incoming.url ?? "").startsWith("/api/projects/assets");
+  const maxBytes = isAttachment ? CLIPBOARD_REQUEST_LIMIT : 4 * 1024 * 1024;
   const chunks = [];
+  let total = 0;
   for await (const chunk of incoming) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      throw new BoardError("invalid", "Request body is too large.");
+    }
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
 async function loadAssets(version, token) {
   const files = [
@@ -2603,7 +2916,7 @@ async function loadAssets(version, token) {
   ];
   const assets = new Map;
   for (const [route, file, type] of files) {
-    let body = await readFile5(new URL(`./public/${file}`, import.meta.url), "utf8");
+    let body = await readFile6(new URL(`./public/${file}`, import.meta.url), "utf8");
     if (file === "index.html") {
       body = body.replaceAll("__TASKBOARD_VERSION__", version).replaceAll("__TASKBOARD_TOKEN__", token);
     }
@@ -2615,7 +2928,7 @@ async function loadAssets(version, token) {
   ];
   for (const [route, file, type] of binary) {
     assets.set(route, {
-      body: await readFile5(new URL(`./public/${file}`, import.meta.url)),
+      body: await readFile6(new URL(`./public/${file}`, import.meta.url)),
       type
     });
   }
@@ -2658,6 +2971,11 @@ async function handleApi(request, url, service, picker) {
         return methodNotAllowed();
       const path = url.searchParams.get("path") ?? "";
       return imageResponse(await service.readProjectImage(project, path));
+    }
+    if (segments[2] === "assets" && segments.length === 3) {
+      if (method !== "POST")
+        return methodNotAllowed();
+      return await storeClipboardAssets(request, project, service);
     }
     if (segments[2] === "add" && segments.length === 3 && method === "POST") {
       const body = await readJsonBody(request);
@@ -2733,6 +3051,45 @@ async function handleApi(request, url, service, picker) {
     }
   }
   return json({ error: "Not found." }, 404);
+}
+async function storeClipboardAssets(request, project, service) {
+  const type = (request.headers.get("content-type") ?? "").toLowerCase();
+  if (!type.startsWith("multipart/form-data")) {
+    throw new BoardError("invalid", "Content-Type must be multipart/form-data.");
+  }
+  let form;
+  try {
+    form = await request.formData();
+  } catch {
+    throw new BoardError("invalid", "附件请求格式无效。");
+  }
+  const surfaceValue = form.get("surface");
+  if (surfaceValue !== null && !isClipboardAssetSurface(surfaceValue)) {
+    throw new BoardError("invalid", "Unknown attachment surface.");
+  }
+  const surface = isClipboardAssetSurface(surfaceValue) ? surfaceValue : "description";
+  const files = form.getAll("file").filter((entry) => entry instanceof File && entry.size > 0);
+  if (files.length === 0) {
+    throw new BoardError("invalid", "没有可保存的截图。");
+  }
+  if (files.length > CLIPBOARD_MAX_FILES) {
+    throw new BoardError("invalid", `一次最多保存 ${CLIPBOARD_MAX_FILES} 张截图。`);
+  }
+  let total = 0;
+  const inputs = [];
+  for (const file of files) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.byteLength > CLIPBOARD_IMAGE_LIMIT) {
+      throw new BoardError("invalid", "单张截图不能超过 10 MB。");
+    }
+    total += bytes.byteLength;
+    if (total > CLIPBOARD_TOTAL_LIMIT) {
+      throw new BoardError("invalid", "截图总大小不能超过 20 MB。");
+    }
+    inputs.push({ bytes });
+  }
+  const assets = await service.saveClipboardAssets(project, surface, inputs);
+  return json({ assets }, 201);
 }
 async function readJsonBody(request) {
   const type = request.headers.get("content-type") ?? "";
