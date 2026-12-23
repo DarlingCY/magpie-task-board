@@ -1,7 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { withLock } from "./lock.ts";
+import { assertNoPendingAssetRefs } from "./assets.ts";
+import { BOARD_LOCK_NAME, withLock } from "./lock.ts";
 import { TaskNumberSequence } from "./numbering.ts";
 import {
   BoardError,
@@ -24,7 +25,6 @@ import {
 } from "./markdown.ts";
 import { commentIdFor, oneLine } from "./ids.ts";
 
-const LOCK_NAME = ".taskboard.lock";
 const LOCK_STALE_MS = 30_000;
 const LOCK_TIMEOUT_MS = 5_000;
 const DEFAULT_TITLE = "Task Board";
@@ -279,7 +279,7 @@ export class BoardStore {
   }
 
   async #withLock<T>(run: () => Promise<T>): Promise<T> {
-    return withLock(join(this.directory, LOCK_NAME), run, {
+    return withLock(join(this.directory, BOARD_LOCK_NAME), run, {
       what: "board",
       timeoutMs: this.#lockTimeoutMs,
     });
@@ -341,7 +341,9 @@ function findTask(board: Board, taskId: string): Task {
 }
 
 function normalizeBody(value: string): string {
-  return value.replace(/\r\n?/g, "\n").trim();
+  const text = value.replace(/\r\n?/g, "\n").trim();
+  assertNoPendingAssetRefs(text);
+  return text;
 }
 
 function isMissing(error: unknown): boolean {

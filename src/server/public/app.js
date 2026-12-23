@@ -26,6 +26,18 @@ const taskProjectId = (task) => task.projectId ?? state.selected;
 const TOKEN =
   document.querySelector('meta[name="taskboard-token"]')?.content ?? "";
 
+const PENDING_ASSET_PREFIX = ".taskboard/assets/pending-";
+const CLIPBOARD_IMAGE_LIMIT = 10 * 1024 * 1024;
+const CLIPBOARD_TOTAL_LIMIT = 20 * 1024 * 1024;
+const CLIPBOARD_MAX_FILES = 8;
+
+/** Draft screenshots live only in memory until the task or comment is saved. */
+const pendingAssets = {
+  description: new Map(),
+  comment: new Map(),
+};
+let pendingAssetSerial = 0;
+
 const toastState = { timer: null };
 const projectMenuState = { project: null, trigger: null };
 
@@ -47,6 +59,151 @@ function rememberAutoRefresh(enabled) {
   } catch {
     // Sandboxed frames have no storage; the choice lasts for this page.
   }
+}
+
+function clipboardImageExtension(type) {
+  if (type === "image/jpeg") return "jpg";
+  if (type === "image/gif") return "gif";
+  if (type === "image/webp") return "webp";
+  return "png";
+}
+
+function releasePendingAsset(surface, path) {
+  const entry = pendingAssets[surface]?.get(path);
+  if (!entry) return;
+  URL.revokeObjectURL(entry.url);
+  pendingAssets[surface].delete(path);
+}
+
+function releasePendingScreenshots(surface, paths) {
+  for (const path of paths) releasePendingAsset(surface, path);
+}
+
+function releaseAllPendingAssets() {
+  for (const surface of Object.keys(pendingAssets)) {
+    releasePendingScreenshots(surface, [...pendingAssets[surface].keys()]);
+  }
+}
+
+function pendingAssetPreview(path) {
+  for (const surface of Object.keys(pendingAssets)) {
+    const entry = pendingAssets[surface].get(path);
+    if (entry) return entry.url;
+  }
+  return null;
+}
+
+/** Image files carried by a paste event; empty for ordinary text pastes. */
+function clipboardImages(event) {
+  const data = event.clipboardData;
+  if (!data) return [];
+  const files = [];
+  for (const item of data.items) {
+    if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+    const file = item.getAsFile();
+    if (file) files.push(file);
+  }
+  return files;
+}
+
+function insertPastedScreenshots(textarea, surface, files) {
+  const map = pendingAssets[surface];
+  let total = 0;
+  for (const entry of map.values()) total += entry.blob.size;
+  const accepted = [];
+  for (const file of files) {
+    if (file.size > CLIPBOARD_IMAGE_LIMIT) {
+      showToast("单张截图不能超过 10 MB", true);
+      continue;
+    }
+    if (map.size >= CLIPBOARD_MAX_FILES) {
+      showToast(`一次最多 ${CLIPBOARD_MAX_FILES} 张截图`, true);
+      break;
+    }
+    if (total + file.size > CLIPBOARD_TOTAL_LIMIT) {
+      showToast("截图总大小不能超过 20 MB", true);
+      break;
+    }
+    pendingAssetSerial += 1;
+    const extension = clipboardImageExtension(file.type);
+    const path = `${PENDING_ASSET_PREFIX}${Date.now().toString(36)}-${pendingAssetSerial}.${extension}`;
+    map.set(path, {
+      blob: file,
+      url: URL.createObjectURL(file),
+      name: file.name || `screenshot-${pendingAssetSerial}.${extension}`,
+    });
+    total += file.size;
+    accepted.push(path);
+  }
+  if (accepted.length === 0) return;
+
+  const firstLabel = map.size - accepted.length + 1;
+  const block = accepted
+    .map((path, index) => `![截图 ${firstLabel + index}](${path})`)
+    .join("\n\n");
+  const start = textarea.selectionStart ?? textarea.value.length;
+  const end = textarea.selectionEnd ?? start;
+  const before = textarea.value.slice(0, start);
+  const after = textarea.value.slice(end);
+  const lead = before === "" || before.endsWith("\n") ? "" : "\n\n";
+  const trail = after === "" || after.startsWith("\n") ? "" : "\n\n";
+  textarea.setRangeText(`${lead}${block}${trail}`, start, end, "end");
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  textarea.focus();
+}
+
+function handleScreenshotPaste(event, surface) {
+  const files = clipboardImages(event);
+  if (files.length === 0) return;
+  const textarea = event.currentTarget;
+  if (!(textarea instanceof HTMLTextAreaElement)) return;
+  event.preventDefault();
+  insertPastedScreenshots(textarea, surface, files);
+}
+
+function pendingPathsInText(surface, text) {
+  return [...pendingAssets[surface].keys()].filter((path) => text.includes(path));
+}
+
+/** Uploads only the drafts still referenced by `text`, then rewrites them. */
+async function uploadPendingScreenshots(projectId, surface, text) {
+  const paths = pendingPathsInText(surface, text);
+  if (paths.length === 0) return { text, paths };
+  const map = pendingAssets[surface];
+  const form = new FormData();
+  form.append("surface", surface);
+  for (const path of paths) {
+    form.append("file", map.get(path).blob, map.get(path).name);
+  }
+  const options = { method: "POST", headers: {}, body: form };
+  if (TOKEN) options.headers["x-taskboard-token"] = TOKEN;
+  const response = await fetch(
+    `/api/projects/assets${projectQuery(projectId)}`,
+    options,
+  );
+  const raw = await response.text();
+  let data = null;
+  try {
+    data = raw ? JSON.parse(raw) : null;
+  } catch {
+    data = { error: raw };
+  }
+  if (!response.ok) {
+    throw new Error(data?.error || `截图保存失败（${response.status}）`);
+  }
+  const assets = Array.isArray(data?.assets) ? data.assets : [];
+  if (assets.length !== paths.length) {
+    throw new Error("截图保存结果不完整，请重试");
+  }
+  let next = text;
+  for (let index = 0; index < paths.length; index += 1) {
+    const asset = assets[index];
+    if (!asset || typeof asset.path !== "string" || !asset.path) {
+      throw new Error("截图保存结果无效，请重试");
+    }
+    next = next.split(paths[index]).join(asset.path);
+  }
+  return { text: next, paths };
 }
 
 async function api(path, { method = "GET", body } = {}) {
@@ -739,6 +896,12 @@ function hydrateMarkdownImages(root, projectId) {
     );
     const path = image.dataset.projectPath;
     if (path === undefined) continue;
+    if (path.startsWith(PENDING_ASSET_PREFIX)) {
+      const url = pendingAssetPreview(path);
+      if (url) image.src = url;
+      else replaceImageWithFallback(image, "截图尚未保存");
+      continue;
+    }
     if (!projectId) {
       replaceImageWithFallback(image, "未选择项目，无法读取项目图片");
       continue;
@@ -1182,6 +1345,12 @@ async function saveTask(event) {
     if (!projectId) {
       throw new Error("请选择项目。");
     }
+    const upload = await uploadPendingScreenshots(
+      projectId,
+      "description",
+      payload.description,
+    );
+    payload.description = upload.text;
     if (editingId) {
       await api(
         `/api/tasks/${encodeURIComponent(editingId)}${projectQuery(projectId)}`,
@@ -1193,6 +1362,7 @@ async function saveTask(event) {
         body: payload,
       });
     }
+    releasePendingScreenshots("description", upload.paths);
     $("#task-dialog").close();
     showToast(editingId ? "任务已保存" : "任务已创建");
     await refreshAfterMutation();
@@ -1254,10 +1424,12 @@ async function addComment() {
   button.disabled = true;
   try {
     const projectId = state.editingProject ?? state.selected;
+    const upload = await uploadPendingScreenshots(projectId, "comment", body);
     await api(
       `/api/tasks/${encodeURIComponent(state.editingTaskId)}/comments${projectQuery(projectId)}`,
-      { method: "POST", body: { body } },
+      { method: "POST", body: { body: upload.text } },
     );
+    releasePendingScreenshots("comment", upload.paths);
     input.value = "";
     await refreshBoardInPlace();
     const task = findTask(state.editingTaskId, projectId);
@@ -1521,6 +1693,12 @@ function bindEvents() {
     button.addEventListener("click", () => setDescriptionMode(button.dataset.descriptionMode));
   }
   $("#task-description").addEventListener("input", autoGrowDescription);
+  $("#task-description").addEventListener("paste", (event) =>
+    handleScreenshotPaste(event, "description"),
+  );
+  $("#comment-body").addEventListener("paste", (event) =>
+    handleScreenshotPaste(event, "comment"),
+  );
   $("#task-project").addEventListener("change", () => {
     if (state.editingTaskId) return;
     state.editingProject = $("#task-project").value || null;
@@ -1541,6 +1719,7 @@ function bindEvents() {
     resolve(false);
   });
   $("#task-dialog").addEventListener("close", () => {
+    releaseAllPendingAssets();
     state.editingTaskId = null;
     state.editingProject = null;
     closeAllSelects();

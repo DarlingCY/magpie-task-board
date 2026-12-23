@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BoardStore } from "../src/core/store.ts";
 import { startBoardServer, type BoardServer } from "../src/server/app.ts";
@@ -57,6 +57,23 @@ async function request<T>(
     status: response.status,
     data: (text ? JSON.parse(text) : null) as T,
   };
+}
+
+function assetForm(
+  files: Array<{ bytes: Uint8Array; name?: string }>,
+  surface = "description",
+): FormData {
+  const form = new FormData();
+  form.append("surface", surface);
+  for (const file of files) {
+    const bytes = new Uint8Array(file.bytes);
+    form.append(
+      "file",
+      new Blob([bytes.buffer], { type: "image/png" }),
+      file.name ?? "screenshot.png",
+    );
+  }
+  return form;
 }
 
 async function addProject(
@@ -207,6 +224,193 @@ describe("HTTP board UI server", () => {
       headers: { "x-taskboard-token": token },
     });
     expect(missing.status).toBe(404);
+  });
+
+  test("stores pasted screenshots through the authenticated attachment channel", async () => {
+    const token = "{{SECRET_tbtok1}}";
+    const base = await tempDir();
+    dirs.push(base);
+    const directory = join(base, "pasted");
+    await mkdir(directory, { recursive: true });
+    const { server } = await makeServer({ token, projects: [directory] });
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const url = `${server.url}/api/projects/assets?project=pasted`;
+
+    const unauth = await fetch(url, {
+      method: "POST",
+      body: assetForm([{ bytes: png }]),
+    });
+    expect(unauth.status).toBe(401);
+
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "x-taskboard-token": token },
+      body: assetForm([{ bytes: png, name: "shot.png" }]),
+    });
+    expect(response.status).toBe(201);
+    const { assets } = (await response.json()) as {
+      assets: Array<{
+        path: string;
+        createdAt: string;
+        sha256: string;
+        bytes: number;
+        type: string;
+      }>;
+    };
+    expect(assets).toHaveLength(1);
+    const asset = assets[0]!;
+    expect(asset.path).toMatch(
+      /^\.taskboard\/assets\/screenshot-\d{8}-\d{6}-[0-9a-f]{16}\.png$/,
+    );
+    expect(asset.type).toBe("image/png");
+    expect(asset.bytes).toBe(png.byteLength);
+    expect(new Date(asset.createdAt).toString()).not.toBe("Invalid Date");
+    expect(
+      (await Bun.file(join(directory, asset.path)).arrayBuffer()).byteLength,
+    ).toBe(png.byteLength);
+
+    const manifest = JSON.parse(
+      await Bun.file(
+        join(directory, ".taskboard", "assets", "manifest.json"),
+      ).text(),
+    );
+    expect(manifest.version).toBe(1);
+    expect(manifest.assets).toEqual([
+      {
+        path: asset.path,
+        createdAt: asset.createdAt,
+        sha256: asset.sha256,
+        bytes: png.byteLength,
+        type: "image/png",
+        source: "clipboard-description",
+      },
+    ]);
+
+    const image = await fetch(
+      `${server.url}/api/projects/image?project=pasted&path=${encodeURIComponent(asset.path)}`,
+      { headers: { "x-taskboard-token": token } },
+    );
+    expect(image.status).toBe(200);
+    expect(Buffer.from(await image.arrayBuffer()).equals(png)).toBe(true);
+
+    const again = await fetch(url, {
+      method: "POST",
+      headers: { "x-taskboard-token": token },
+      body: assetForm([{ bytes: png }], "comment"),
+    });
+    expect(again.status).toBe(201);
+    const second = (await again.json()) as { assets: Array<{ path: string }> };
+    expect(second.assets[0]!.path).toBe(asset.path);
+    const manifestAgain = JSON.parse(
+      await Bun.file(
+        join(directory, ".taskboard", "assets", "manifest.json"),
+      ).text(),
+    );
+    expect(manifestAgain.assets).toHaveLength(1);
+    expect(manifestAgain.assets[0]!.source).toBe("clipboard-description");
+  });
+
+  test("rejects forged, oversized, over-total and linked screenshot writes", async () => {
+    const token = "{{SECRET_tbtok2}}";
+    const base = await tempDir();
+    dirs.push(base);
+    const broken = join(base, "broken");
+    const linked = join(base, "linked");
+    const outside = join(base, "outside");
+    await mkdir(broken, { recursive: true });
+    await mkdir(join(linked, ".taskboard"), { recursive: true });
+    await mkdir(outside, { recursive: true });
+    let junction = false;
+    try {
+      await symlink(outside, join(linked, ".taskboard", "assets"), "junction");
+      junction = true;
+    } catch {
+      // Creating a link can need privileges on some Windows setups.
+    }
+    const { server } = await makeServer({
+      token,
+      projects: junction ? [broken, linked] : [broken],
+    });
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const upload = async (project: string, form: FormData) => {
+      const response = await fetch(
+        `${server.url}/api/projects/assets?project=${project}`,
+        {
+          method: "POST",
+          headers: { "x-taskboard-token": token },
+          body: form,
+        },
+      );
+      return {
+        status: response.status,
+        data: (await response.json()) as { error?: string; assets?: unknown[] },
+      };
+    };
+
+    const forged = await upload(
+      "broken",
+      assetForm([{ bytes: Buffer.from("<html>not an image</html>") }]),
+    );
+    expect(forged.status).toBe(400);
+    expect(forged.data.error).toContain("PNG");
+
+    const oversized = await upload(
+      "broken",
+      assetForm([
+        { bytes: Buffer.concat([png, Buffer.alloc(10 * 1024 * 1024)]) },
+      ]),
+    );
+    expect(oversized.status).toBe(400);
+    expect(oversized.data.error).toContain("10 MB");
+
+    const large = Buffer.concat([png, Buffer.alloc(7 * 1024 * 1024)]);
+    const overTotal = await upload(
+      "broken",
+      assetForm([{ bytes: large }, { bytes: large }, { bytes: large }]),
+    );
+    expect(overTotal.status).toBe(400);
+    expect(overTotal.data.error).toContain("20 MB");
+
+    const tooMany = await upload(
+      "broken",
+      assetForm(Array.from({ length: 9 }, () => ({ bytes: png }))),
+    );
+    expect(tooMany.status).toBe(400);
+    expect(tooMany.data.error).toContain("8");
+
+    const empty = await upload("broken", assetForm([]));
+    expect(empty.status).toBe(400);
+    expect(empty.data.error).toContain("没有可保存的截图");
+
+    const wrongType = await fetch(
+      `${server.url}/api/projects/assets?project=broken`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-taskboard-token": token,
+        },
+        body: "{}",
+      },
+    );
+    expect(wrongType.status).toBe(400);
+
+    expect(await stat(join(broken, ".taskboard")).catch(() => null)).toBeNull();
+
+    if (junction) {
+      const escape = await upload("linked", assetForm([{ bytes: png }]));
+      expect(escape.status).toBe(400);
+      expect(escape.data.error).toContain("符号链接");
+      expect(
+        await stat(join(outside, "manifest.json")).catch(() => null),
+      ).toBeNull();
+    }
   });
 
   test("keeps same-named images inside their own project", async () => {
