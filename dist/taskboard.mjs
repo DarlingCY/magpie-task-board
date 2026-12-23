@@ -2,7 +2,7 @@
 
 // src/cli.ts
 import { spawn as spawn2 } from "node:child_process";
-import { resolve as resolve4 } from "node:path";
+import { resolve as resolve5 } from "node:path";
 // package.json
 var package_default = {
   name: "magpie-task-board",
@@ -80,9 +80,13 @@ var package_default = {
 };
 
 // src/core/store.ts
+import { setTimeout as sleep3 } from "node:timers/promises";
+import { mkdir as mkdir3, readFile as readFile2, rename as rename2, rm as rm3, stat as stat2, writeFile as writeFile2 } from "node:fs/promises";
+import { basename, join as join2, resolve as resolve2 } from "node:path";
+
+// src/core/lock.ts
+import { mkdir, rm, stat } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
 
 // src/core/types.ts
 var TASK_STATUSES = ["confirm", "todo", "in-progress"];
@@ -124,6 +128,167 @@ function groupColumns(tasks) {
     label: STATUS_LABELS[status],
     tasks: tasks.filter((task) => task.status === status)
   }));
+}
+
+// src/core/lock.ts
+var DEFAULT_TIMEOUT_MS = 5000;
+var DEFAULT_STALE_MS = 30000;
+function isExists(error) {
+  return error?.code === "EEXIST";
+}
+async function withLock(lockPath, run, options = {}) {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const staleMs = options.staleMs ?? DEFAULT_STALE_MS;
+  const what = options.what ?? "resource";
+  const deadline = Date.now() + timeoutMs;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      await mkdir(lockPath);
+      acquired = true;
+    } catch (error) {
+      if (!isExists(error))
+        throw error;
+      let age = 0;
+      try {
+        age = Date.now() - (await stat(lockPath)).mtimeMs;
+      } catch {
+        age = 0;
+      }
+      if (age > staleMs) {
+        await rm(lockPath, { recursive: true, force: true });
+        continue;
+      }
+      if (Date.now() > deadline) {
+        throw new BoardError("locked", `Timed out waiting for the ${what} lock (${lockPath}). Another writer may be stuck.`);
+      }
+      await sleep(10 + Math.random() * 15);
+    }
+  }
+  try {
+    return await run();
+  } finally {
+    await rm(lockPath, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// src/core/numbering.ts
+import { mkdir as mkdir2, readFile, rename, rm as rm2, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep2 } from "node:timers/promises";
+
+// src/core/json.ts
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// src/core/numbering.ts
+var BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
+var MAX_DAILY_SERIAL = 9999;
+var DEFAULT_LOCK_TIMEOUT_MS = 5000;
+var NUMBERING_FILE_NAME = "numbering.json";
+var NUMBERING_FILE_ENV = "TASKBOARD_NUMBERING_FILE";
+function defaultNumberingFile() {
+  const configured = process.env[NUMBERING_FILE_ENV]?.trim();
+  if (configured)
+    return resolve(configured);
+  return join(homedir(), ".config", "magpie", "magpie-task-board", NUMBERING_FILE_NAME);
+}
+function beijingDate(now) {
+  const time = Date.parse(now);
+  if (!Number.isFinite(time)) {
+    throw new BoardError("invalid", `Cannot read the clock value ${JSON.stringify(now)}.`);
+  }
+  const shifted = new Date(time + BEIJING_OFFSET_MS);
+  const year = String(shifted.getUTCFullYear()).padStart(4, "0");
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(shifted.getUTCDate()).padStart(2, "0");
+  return `${year}${month}${day}`;
+}
+function isDateTaskId(value) {
+  if (!/^\d{12}$/.test(value))
+    return false;
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(4, 6));
+  const day = Number(value.slice(6, 8));
+  if (month < 1 || month > 12 || day < 1)
+    return false;
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (day > daysInMonth)
+    return false;
+  const serial = Number(value.slice(8));
+  return serial >= 1 && serial <= MAX_DAILY_SERIAL;
+}
+
+class TaskNumberSequence {
+  file;
+  #now;
+  #lockTimeoutMs;
+  constructor(options) {
+    this.file = resolve(options.file ?? defaultNumberingFile());
+    this.#now = options.now;
+    this.#lockTimeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+  }
+  async next() {
+    try {
+      await mkdir2(dirname(this.file), { recursive: true });
+    } catch (error) {
+      throw new BoardError("io", `Cannot prepare the task numbering state ${this.file}: ${error.message}`);
+    }
+    return withLock(`${this.file}.lock`, async () => {
+      const today = beijingDate(this.#now());
+      const state = await this.#read();
+      if (state && state.date > today) {
+        throw new BoardError("invalid", `Task numbering stopped: ${this.file} is at ${state.date}, later than the Beijing date ${today}. The clock moved backwards, so no id was issued and the sequence was not reset.`);
+      }
+      const last = state?.date === today ? state.last : 0;
+      if (last >= MAX_DAILY_SERIAL) {
+        throw new BoardError("exhausted", `Daily task ids are used up for ${today}: ${MAX_DAILY_SERIAL} of ${MAX_DAILY_SERIAL} issued. No task was created; ids resume on the next Beijing day.`);
+      }
+      const serial = last + 1;
+      await this.#write({ date: today, last: serial });
+      return `${today}${String(serial).padStart(4, "0")}`;
+    }, { what: "task numbering", timeoutMs: this.#lockTimeoutMs });
+  }
+  async#read() {
+    let raw;
+    try {
+      raw = await readFile(this.file, "utf8");
+    } catch (error) {
+      if (error?.code === "ENOENT")
+        return null;
+      throw new BoardError("io", `Cannot read the task numbering state ${this.file}: ${error.message}`);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new BoardError("invalid", `Task numbering state ${this.file} is not valid JSON. Refusing to reset to 0001; restore the file or delete it deliberately.`);
+    }
+    const last = isRecord(parsed) ? parsed.last : undefined;
+    if (!isRecord(parsed) || typeof parsed.date !== "string" || !/^\d{8}$/.test(parsed.date) || !Number.isInteger(last) || last < 0 || last > MAX_DAILY_SERIAL) {
+      throw new BoardError("invalid", `Task numbering state ${this.file} is damaged (expected {"date":"YYYYMMDD","last":N} with last at most ${MAX_DAILY_SERIAL}). Refusing to reset to 0001; restore the file or delete it deliberately.`);
+    }
+    return { date: parsed.date, last };
+  }
+  async#write(state) {
+    const temp = `${this.file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+    await writeFile(temp, `${JSON.stringify(state, null, 2)}
+`, "utf8");
+    for (let attempt = 0;attempt < 8; attempt += 1) {
+      try {
+        await rename(temp, this.file);
+        return;
+      } catch (error) {
+        if (attempt === 7) {
+          await rm2(temp, { force: true }).catch(() => {});
+          throw new BoardError("io", `Cannot write the task numbering state ${this.file}: ${error.message}`);
+        }
+        await sleep2(15 * (attempt + 1));
+      }
+    }
+  }
 }
 
 // src/core/ids.ts
@@ -337,26 +502,33 @@ function parseBoard(source, options = {}) {
     tasks: materializeTasks(rawTasks, now)
   };
 }
-var TASK_ID = /^TASK-(\d+)$/;
+var LEGACY_TASK_ID = /^TASK-(\d+)$/;
 function materializeTasks(rawTasks, now) {
-  const used = new Set;
+  const usedNumbers = new Set;
+  const usedDateIds = new Set;
   const ids = new Array(rawTasks.length);
   const pending = [];
   rawTasks.forEach(({ raw }, index) => {
-    const match = TASK_ID.exec(raw.meta.get("id")?.trim() ?? "");
-    const number = match ? Number(match[1]) : NaN;
-    if (!match || !Number.isSafeInteger(number) || number < 1 || used.has(number)) {
-      pending.push(index);
+    const value = raw.meta.get("id")?.trim() ?? "";
+    const legacy = LEGACY_TASK_ID.exec(value);
+    const number = legacy ? Number(legacy[1]) : NaN;
+    if (legacy && Number.isSafeInteger(number) && number >= 1 && !usedNumbers.has(number)) {
+      usedNumbers.add(number);
+      ids[index] = `TASK-${number}`;
       return;
     }
-    used.add(number);
-    ids[index] = `TASK-${number}`;
+    if (isDateTaskId(value) && !usedDateIds.has(value)) {
+      usedDateIds.add(value);
+      ids[index] = value;
+      return;
+    }
+    pending.push(index);
   });
   let next = 1;
   for (const index of pending) {
-    while (used.has(next))
+    while (usedNumbers.has(next))
       next += 1;
-    used.add(next);
+    usedNumbers.add(next);
     ids[index] = `TASK-${next}`;
   }
   return rawTasks.map(({ raw, status }, index) => materializeTask(raw, status, now, ids[index]));
@@ -476,7 +648,6 @@ function serializeTask(task) {
 
 // src/core/store.ts
 var LOCK_NAME = ".taskboard.lock";
-var LOCK_STALE_MS = 30000;
 var LOCK_TIMEOUT_MS = 5000;
 var DEFAULT_TITLE2 = "Task Board";
 
@@ -485,15 +656,21 @@ class BoardStore {
   filePath;
   #now;
   #lockTimeoutMs;
+  #sequence;
   constructor(directory, options = {}) {
-    this.directory = resolve(directory);
-    this.filePath = join(this.directory, BOARD_FILE_NAME);
+    this.directory = resolve2(directory);
+    this.filePath = join2(this.directory, BOARD_FILE_NAME);
     this.#now = options.now ?? (() => new Date().toISOString());
     this.#lockTimeoutMs = options.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
+    this.#sequence = new TaskNumberSequence({
+      file: options.numberingFile,
+      now: () => this.#now(),
+      lockTimeoutMs: this.#lockTimeoutMs
+    });
   }
   async exists() {
     try {
-      const info = await stat(this.filePath);
+      const info = await stat2(this.filePath);
       return info.isFile();
     } catch (error) {
       if (isMissing(error))
@@ -513,7 +690,7 @@ class BoardStore {
     return text === null ? { board: createEmptyBoard(this.#defaultTitle()), exists: false } : { board: parseBoard(text, { now: this.#now() }), exists: true };
   }
   async init(title = this.#defaultTitle()) {
-    await mkdir(this.directory, { recursive: true });
+    await mkdir3(this.directory, { recursive: true });
     return this.#withLock(async () => {
       const text = await this.#readRaw();
       if (text !== null)
@@ -546,9 +723,9 @@ class BoardStore {
     if (input.priority !== undefined && !isTaskPriority(input.priority)) {
       throw new BoardError("invalid", `Unknown priority: ${String(input.priority)}`);
     }
-    return this.#transaction((board) => {
+    return this.#transaction(async (board) => {
       const now = this.#now();
-      const id = this.#uniqueTaskId(board);
+      const id = await this.#nextTaskId(board);
       const task = {
         id,
         title,
@@ -660,7 +837,7 @@ class BoardStore {
     }, false);
   }
   async#transaction(mutate, createIfMissing = true) {
-    await mkdir(this.directory, { recursive: true });
+    await mkdir3(this.directory, { recursive: true });
     return this.#withLock(async () => {
       const text = await this.#readRaw();
       if (text === null && !createIfMissing) {
@@ -675,41 +852,14 @@ class BoardStore {
     });
   }
   async#withLock(run) {
-    const lockPath = join(this.directory, LOCK_NAME);
-    const deadline = Date.now() + this.#lockTimeoutMs;
-    let acquired = false;
-    while (!acquired) {
-      try {
-        await mkdir(lockPath);
-        acquired = true;
-      } catch (error) {
-        if (!isExists(error))
-          throw error;
-        let age = 0;
-        try {
-          age = Date.now() - (await stat(lockPath)).mtimeMs;
-        } catch {
-          age = 0;
-        }
-        if (age > LOCK_STALE_MS) {
-          await rm(lockPath, { recursive: true, force: true });
-          continue;
-        }
-        if (Date.now() > deadline) {
-          throw new BoardError("locked", `Timed out waiting for the board lock (${lockPath}). Another writer may be stuck.`);
-        }
-        await sleep(10 + Math.random() * 15);
-      }
-    }
-    try {
-      return await run();
-    } finally {
-      await rm(lockPath, { recursive: true, force: true }).catch(() => {});
-    }
+    return withLock(join2(this.directory, LOCK_NAME), run, {
+      what: "board",
+      timeoutMs: this.#lockTimeoutMs
+    });
   }
   async#readRaw() {
     try {
-      return await readFile(this.filePath, "utf8");
+      return await readFile2(this.filePath, "utf8");
     } catch (error) {
       if (isMissing(error))
         return null;
@@ -718,31 +868,30 @@ class BoardStore {
   }
   async#writeAtomic(content) {
     const temp = `${this.filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-    await writeFile(temp, content, "utf8");
+    await writeFile2(temp, content, "utf8");
     for (let attempt = 0;attempt < 8; attempt += 1) {
       try {
-        await rename(temp, this.filePath);
+        await rename2(temp, this.filePath);
         return;
       } catch (error) {
         if (attempt === 7) {
-          await rm(temp, { force: true }).catch(() => {});
+          await rm3(temp, { force: true }).catch(() => {});
           throw new BoardError("io", `Cannot replace ${this.filePath}: ${error.message}`);
         }
-        await sleep(15 * (attempt + 1));
+        await sleep3(15 * (attempt + 1));
       }
     }
   }
   #defaultTitle() {
     return basename(this.directory) || DEFAULT_TITLE2;
   }
-  #uniqueTaskId(board) {
-    let max = 0;
-    for (const task of board.tasks) {
-      const match = /^TASK-(\d+)$/.exec(task.id);
-      if (match)
-        max = Math.max(max, Number(match[1]));
+  async#nextTaskId(board) {
+    const used = new Set(board.tasks.map((task) => task.id));
+    for (;; ) {
+      const id = await this.#sequence.next();
+      if (!used.has(id))
+        return id;
     }
-    return `TASK-${max + 1}`;
   }
 }
 function findTask(board, taskId) {
@@ -758,16 +907,13 @@ function normalizeBody(value) {
 function isMissing(error) {
   return error?.code === "ENOENT";
 }
-function isExists(error) {
-  return error?.code === "EEXIST";
-}
 
 // src/core/service.ts
-import { stat as stat3 } from "node:fs/promises";
+import { stat as stat4 } from "node:fs/promises";
 
 // src/core/projects.ts
-import { mkdir as mkdir2, readdir, readFile as readFile2, rename as rename2, rm as rm2, stat as stat2, writeFile as writeFile2 } from "node:fs/promises";
-import { basename as basename2, dirname, isAbsolute, join as join2, resolve as resolve2 } from "node:path";
+import { mkdir as mkdir4, readdir, readFile as readFile3, rename as rename3, rm as rm4, stat as stat3, writeFile as writeFile3 } from "node:fs/promises";
+import { basename as basename2, dirname as dirname2, isAbsolute, join as join3, resolve as resolve3 } from "node:path";
 var MAX_PARSE_BYTES = 4 * 1024 * 1024;
 var MAX_MIGRATED_PROJECTS = 200;
 var MIGRATION_DEPTH = 2;
@@ -796,10 +942,10 @@ class ProjectRegistry {
   #loaded = false;
   #loading = null;
   constructor(options = {}) {
-    this.file = options.file ? resolve2(options.file) : null;
+    this.file = options.file ? resolve3(options.file) : null;
     this.#entries = [];
     for (const seed of options.projects ?? []) {
-      const directory = resolve2(seed.directory);
+      const directory = resolve3(seed.directory);
       this.#entries.push({
         id: uniqueId(projectSlug(directory), this.#entries),
         directory
@@ -822,7 +968,7 @@ class ProjectRegistry {
     if (!isAbsolute(value)) {
       throw new BoardError("invalid", "Project folder must be an absolute path.");
     }
-    const target = resolve2(value);
+    const target = resolve3(value);
     const existing = this.#byDirectory(target);
     const store = new BoardStore(existing?.directory ?? target);
     if (await store.exists()) {
@@ -855,7 +1001,7 @@ class ProjectRegistry {
     if (byId)
       return byId;
     if (isAbsolute(value) || basename2(value) === BOARD_FILE_NAME) {
-      const target = basename2(value) === BOARD_FILE_NAME ? dirname(value) : resolve2(value);
+      const target = basename2(value) === BOARD_FILE_NAME ? dirname2(value) : resolve3(value);
       const byPath = this.#byDirectory(target);
       if (byPath)
         return byPath;
@@ -899,7 +1045,7 @@ class ProjectRegistry {
       return;
     let raw;
     try {
-      raw = await readFile2(this.file, "utf8");
+      raw = await readFile3(this.file, "utf8");
     } catch (error) {
       if (error?.code === "ENOENT")
         return;
@@ -923,7 +1069,7 @@ class ProjectRegistry {
       const directory = typeof record.directory === "string" ? record.directory.trim() : "";
       if (!directory)
         continue;
-      const resolved = isAbsolute(directory) ? resolve2(directory) : resolve2(dirname(this.file), directory);
+      const resolved = isAbsolute(directory) ? resolve3(directory) : resolve3(dirname2(this.file), directory);
       const id = typeof record.id === "string" && record.id.trim() ? record.id.trim() : projectSlug(resolved);
       this.#entries.push({
         id: uniqueId(id, this.#entries),
@@ -934,7 +1080,7 @@ class ProjectRegistry {
   async#save() {
     if (!this.file)
       return;
-    await mkdir2(dirname(this.file), { recursive: true });
+    await mkdir4(dirname2(this.file), { recursive: true });
     const body = `${JSON.stringify({
       projects: this.#entries.map(({ id, directory }) => ({ id, directory }))
     }, null, 2)}
@@ -950,10 +1096,10 @@ async function migrateWorkspace(options) {
     return false;
   let root = null;
   try {
-    const parsed = JSON.parse(await readFile2(workspaceFile, "utf8"));
+    const parsed = JSON.parse(await readFile3(workspaceFile, "utf8"));
     const value = parsed && typeof parsed === "object" && !Array.isArray(parsed) && "root" in parsed ? parsed.root : undefined;
     if (typeof value === "string" && value.trim())
-      root = resolve2(value.trim());
+      root = resolve3(value.trim());
   } catch {
     return false;
   }
@@ -967,10 +1113,10 @@ async function migrateWorkspace(options) {
       directory
     });
   }
-  await mkdir2(dirname(resolve2(projectsFile)), { recursive: true });
-  await writeFileAtomic(resolve2(projectsFile), `${JSON.stringify({ projects: entries.map(({ id, directory }) => ({ id, directory })) }, null, 2)}
+  await mkdir4(dirname2(resolve3(projectsFile)), { recursive: true });
+  await writeFileAtomic(resolve3(projectsFile), `${JSON.stringify({ projects: entries.map(({ id, directory }) => ({ id, directory })) }, null, 2)}
 `);
-  await rm2(workspaceFile, { force: true }).catch(() => {});
+  await rm4(workspaceFile, { force: true }).catch(() => {});
   return true;
 }
 async function discoverBoards(root) {
@@ -978,7 +1124,7 @@ async function discoverBoards(root) {
   const visit = async (directory, depth) => {
     if (found.length >= MAX_MIGRATED_PROJECTS)
       return;
-    if (await fileExists(join2(directory, BOARD_FILE_NAME))) {
+    if (await fileExists(join3(directory, BOARD_FILE_NAME))) {
       found.push(directory);
     }
     if (depth >= MIGRATION_DEPTH || found.length >= MAX_MIGRATED_PROJECTS)
@@ -995,12 +1141,12 @@ async function discoverBoards(root) {
         continue;
       if (entry.name.startsWith(".") || SKIP_DIRS[entry.name.toLowerCase()])
         continue;
-      await visit(join2(directory, entry.name), depth + 1);
+      await visit(join3(directory, entry.name), depth + 1);
       if (found.length >= MAX_MIGRATED_PROJECTS)
         return;
     }
   };
-  await visit(resolve2(root), 0);
+  await visit(resolve3(root), 0);
   return found;
 }
 function projectInfoFromBoard(id, directory, boardPath, board, exists, updatedAt = null) {
@@ -1019,10 +1165,10 @@ async function describeProject(entry) {
   let board = null;
   let updatedAt = null;
   try {
-    const info = await stat2(store.filePath);
+    const info = await stat3(store.filePath);
     updatedAt = info.mtime.toISOString();
     if (info.size <= MAX_PARSE_BYTES) {
-      const source = await readFile2(store.filePath, "utf8");
+      const source = await readFile3(store.filePath, "utf8");
       board = parseBoard(source);
       title = parseBoardTitle(source);
     }
@@ -1038,9 +1184,9 @@ async function describeProject(entry) {
 }
 async function projectTitle(entry) {
   try {
-    const info = await stat2(join2(entry.directory, BOARD_FILE_NAME));
+    const info = await stat3(join3(entry.directory, BOARD_FILE_NAME));
     if (info.size <= MAX_PARSE_BYTES) {
-      const title = parseBoardTitle(await readFile2(join2(entry.directory, BOARD_FILE_NAME), "utf8"));
+      const title = parseBoardTitle(await readFile3(join3(entry.directory, BOARD_FILE_NAME), "utf8"));
       if (title)
         return title;
     }
@@ -1058,22 +1204,22 @@ function uniqueId(base, entries) {
   }
 }
 function pathKey(path) {
-  const normalized = resolve2(path);
+  const normalized = resolve3(path);
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 async function writeFileAtomic(file, body) {
   const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-  await writeFile2(temp, body, "utf8");
+  await writeFile3(temp, body, "utf8");
   try {
-    await rename2(temp, file);
+    await rename3(temp, file);
   } catch (error) {
-    await rm2(temp, { force: true }).catch(() => {});
+    await rm4(temp, { force: true }).catch(() => {});
     throw new BoardError("io", `Cannot write ${file}: ${error.message}`);
   }
 }
 async function fileExists(path) {
   try {
-    return (await stat2(path)).isFile();
+    return (await stat3(path)).isFile();
   } catch {
     return false;
   }
@@ -1127,6 +1273,7 @@ class TaskBoardService {
   projects;
   #defaultProject;
   #now;
+  #numberingFile;
   constructor(options = {}) {
     this.projects = new ProjectRegistry({
       file: options.projectsFile,
@@ -1134,6 +1281,7 @@ class TaskBoardService {
     });
     this.#defaultProject = options.defaultProject;
     this.#now = options.now;
+    this.#numberingFile = options.numberingFile;
   }
   listProjects() {
     return this.projects.list();
@@ -1144,8 +1292,7 @@ class TaskBoardService {
   async migrateLegacyBoards() {
     let migrated = 0;
     for (const project of await this.projects.list()) {
-      const store = new BoardStore(project.directory, this.#now ? { now: this.#now } : {});
-      if (await store.migrateLegacyStatuses())
+      if (await this.#store(project.directory).migrateLegacyStatuses())
         migrated += 1;
     }
     return migrated;
@@ -1156,7 +1303,7 @@ class TaskBoardService {
   async resolve(project) {
     const reference = project?.trim();
     const entry = reference ? await this.projects.resolve(reference) : await this.#defaultEntry();
-    const store = new BoardStore(entry.directory, this.#now ? { now: this.#now } : {});
+    const store = this.#store(entry.directory);
     return {
       id: entry.id,
       directory: entry.directory,
@@ -1266,6 +1413,12 @@ class TaskBoardService {
       return { ...task, comments: [...task.comments, comment] };
     return task;
   }
+  #store(directory) {
+    return new BoardStore(directory, {
+      now: this.#now,
+      numberingFile: this.#numberingFile
+    });
+  }
   async#defaultEntry() {
     const configured = this.#defaultProject?.trim();
     if (configured)
@@ -1275,7 +1428,7 @@ class TaskBoardService {
   async#projectInfo(resolved, board) {
     let updatedAt = null;
     try {
-      updatedAt = (await stat3(resolved.store.filePath)).mtime.toISOString();
+      updatedAt = (await stat4(resolved.store.filePath)).mtime.toISOString();
     } catch {
       updatedAt = null;
     }
@@ -1288,11 +1441,6 @@ class TaskBoardService {
     }
     return resolved.store;
   }
-}
-
-// src/core/json.ts
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 // src/core/inputs.ts
@@ -1367,7 +1515,10 @@ var PROJECT_SCHEMA = {
   type: "string",
   description: "Project id from list_projects, its name, or its registered folder path. Defaults to the server's project."
 };
-var TASK_ID_SCHEMA = { type: "string", description: "Task id, e.g. TASK-1." };
+var TASK_ID_SCHEMA = {
+  type: "string",
+  description: "Task id from the board, e.g. 202612230001; older boards use TASK-1."
+};
 var CONFIRM_GATE_NOTE = "`confirm` is a gate for a human decision, never a done state: while a task waits there you can still read it with get_board, add comments with add_comment and edit its fields with update_task; it leaves confirm only through confirm_task with userConfirmed: true, which moves it back to todo — start_task then enters the work.";
 function textArg(args, key, label = key) {
   const value = args[key];
@@ -1823,7 +1974,7 @@ async function runMcpServer(options, io = { input: process.stdin, output: proces
 
 // src/server/app.ts
 import { timingSafeEqual } from "node:crypto";
-import { readFile as readFile3 } from "node:fs/promises";
+import { readFile as readFile4 } from "node:fs/promises";
 import { createServer } from "node:http";
 
 // src/mcp/http.ts
@@ -1882,9 +2033,9 @@ function createMcpHttpHandler(options) {
 
 // src/server/picker.ts
 import { spawn } from "node:child_process";
-import { stat as stat4 } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname as dirname2, resolve as resolve3 } from "node:path";
+import { stat as stat5 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname3, resolve as resolve4 } from "node:path";
 var activePick = null;
 async function pickDirectory(options = {}) {
   if (activePick)
@@ -1914,17 +2065,17 @@ async function resolveInitialDirectory(input) {
   const trimmed = input?.trim();
   if (!trimmed)
     return;
-  const candidate = resolve3(trimmed);
+  const candidate = resolve4(trimmed);
   if (await isDirectory(candidate))
     return candidate;
-  const parent = dirname2(candidate);
+  const parent = dirname3(candidate);
   if (parent !== candidate && await isDirectory(parent))
     return parent;
   return;
 }
 async function isDirectory(path) {
   try {
-    return (await stat4(path)).isDirectory();
+    return (await stat5(path)).isDirectory();
   } catch {
     return false;
   }
@@ -2039,7 +2190,7 @@ if ($null -ne $picked -and $picked.Length -gt 0) {
     throw new BoardError("io", result.stderr.trim() || `文件夹选择器退出异常 (${result.code})`);
   }
   const chosen = result.stdout.trim();
-  return chosen ? resolve3(chosen) : null;
+  return chosen ? resolve4(chosen) : null;
 }
 async function pickOnMacOS(title, initialDir) {
   const script = [
@@ -2069,7 +2220,7 @@ async function pickOnMacOS(title, initialDir) {
     throw new BoardError("io", result.stderr.trim() || `osascript exited with code ${result.code}`);
   }
   const chosen = result.stdout.trim();
-  return chosen ? resolve3(chosen) : null;
+  return chosen ? resolve4(chosen) : null;
 }
 async function pickOnLinux(title, initialDir) {
   const zenityArgs = ["--file-selection", "--directory", "--title", title];
@@ -2084,7 +2235,7 @@ async function pickOnLinux(title, initialDir) {
       throw new BoardError("io", zenity.stderr.trim() || `zenity exited with code ${zenity.code}`);
     }
     const chosen = zenity.stdout.trim();
-    return chosen ? resolve3(chosen) : null;
+    return chosen ? resolve4(chosen) : null;
   } catch (error) {
     if (error?.code !== "ENOENT")
       throw error;
@@ -2092,7 +2243,7 @@ async function pickOnLinux(title, initialDir) {
   try {
     const kdialog = await spawnCommand("kdialog", [
       "--getexistingdirectory",
-      initialDir ?? homedir(),
+      initialDir ?? homedir2(),
       "--title",
       title
     ]);
@@ -2102,7 +2253,7 @@ async function pickOnLinux(title, initialDir) {
       throw new BoardError("io", kdialog.stderr.trim() || `kdialog exited with code ${kdialog.code}`);
     }
     const chosen = kdialog.stdout.trim();
-    return chosen ? resolve3(chosen) : null;
+    return chosen ? resolve4(chosen) : null;
   } catch (error) {
     if (error?.code === "ENOENT") {
       throw new BoardError("io", "未找到系统文件夹选择工具（zenity / kdialog），请手动输入路径。");
@@ -2151,7 +2302,8 @@ async function startBoardServer(options) {
   const service = new TaskBoardService({
     projectsFile: options.projectsFile,
     projects: options.projects,
-    defaultProject: options.defaultProject
+    defaultProject: options.defaultProject,
+    numberingFile: options.numberingFile
   });
   await service.migrateLegacyBoards();
   let actualPort = 0;
@@ -2315,7 +2467,7 @@ async function loadAssets(version, token) {
   ];
   const assets = new Map;
   for (const [route, file, type] of files) {
-    let body = await readFile3(new URL(`./public/${file}`, import.meta.url), "utf8");
+    let body = await readFile4(new URL(`./public/${file}`, import.meta.url), "utf8");
     if (file === "index.html") {
       body = body.replaceAll("__TASKBOARD_VERSION__", version).replaceAll("__TASKBOARD_TOKEN__", token);
     }
@@ -2327,7 +2479,7 @@ async function loadAssets(version, token) {
   ];
   for (const [route, file, type] of binary) {
     assets.set(route, {
-      body: await readFile3(new URL(`./public/${file}`, import.meta.url)),
+      body: await readFile4(new URL(`./public/${file}`, import.meta.url)),
       type
     });
   }
@@ -2477,7 +2629,7 @@ function json(data, status = 200) {
 }
 function errorResponse2(error) {
   if (error instanceof BoardError) {
-    const status = error.code === "not_found" ? 404 : error.code === "already_exists" ? 409 : error.code === "locked" ? 423 : error.code === "io" ? 500 : 400;
+    const status = error.code === "not_found" ? 404 : error.code === "already_exists" ? 409 : error.code === "locked" ? 423 : error.code === "exhausted" ? 429 : error.code === "io" ? 500 : 400;
     return json({ error: error.message, code: error.code }, status);
   }
   console.error("[taskboard] API request failed", error);
@@ -2504,6 +2656,8 @@ as a single in-memory project.
 Environment:
   TASKBOARD_PROJECTS_FILE   Registry file used when --projects-file is absent
   TASKBOARD_PROJECT         Default project id when a call omits one
+  TASKBOARD_NUMBERING_FILE  Task-id counter shared by every project of this user
+                            (default: ~/.config/magpie/magpie-task-board/numbering.json)
 `;
 function parseArgs(argv) {
   const positional = [];
@@ -2552,13 +2706,13 @@ function numberFlag(flags, name, fallback) {
 }
 function projectsFileFlag(args) {
   const value = stringFlag(args.flags, "projects-file") ?? process.env.TASKBOARD_PROJECTS_FILE;
-  return value ? resolve4(value) : undefined;
+  return value ? resolve5(value) : undefined;
 }
 function defaultProjectFlag(args) {
   return stringFlag(args.flags, "project") ?? process.env.TASKBOARD_PROJECT;
 }
 function projectDir(args, fallback = process.cwd()) {
-  return resolve4(args.positional[0] ?? fallback);
+  return resolve5(args.positional[0] ?? fallback);
 }
 function serviceFor(args) {
   const projectsFile = projectsFileFlag(args);
@@ -2649,7 +2803,7 @@ async function addProject(args) {
     throw new Error("Usage: taskboard add-project <dir> [--name <name>] [--projects-file <file>]");
   }
   const name = stringFlag(args.flags, "name");
-  const project = await registryService(args).addProject(resolve4(directory), name);
+  const project = await registryService(args).addProject(resolve5(directory), name);
   console.log(JSON.stringify(project, null, 2));
 }
 async function removeProject(args) {

@@ -1,6 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
+import { withLock } from "./lock.ts";
+import { TaskNumberSequence } from "./numbering.ts";
 import {
   BoardError,
   isTaskPriority,
@@ -30,6 +32,8 @@ const DEFAULT_TITLE = "Task Board";
 export interface BoardStoreOptions {
   now?: () => string;
   lockTimeoutMs?: number;
+  /** Shared task-numbering state; defaults to the user's config file. */
+  numberingFile?: string;
 }
 
 export class BoardStore {
@@ -37,12 +41,18 @@ export class BoardStore {
   readonly filePath: string;
   readonly #now: () => string;
   readonly #lockTimeoutMs: number;
+  readonly #sequence: TaskNumberSequence;
 
   constructor(directory: string, options: BoardStoreOptions = {}) {
     this.directory = resolve(directory);
     this.filePath = join(this.directory, BOARD_FILE_NAME);
     this.#now = options.now ?? (() => new Date().toISOString());
     this.#lockTimeoutMs = options.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
+    this.#sequence = new TaskNumberSequence({
+      file: options.numberingFile,
+      now: () => this.#now(),
+      lockTimeoutMs: this.#lockTimeoutMs,
+    });
   }
 
   async exists(): Promise<boolean> {
@@ -113,9 +123,9 @@ export class BoardStore {
       throw new BoardError("invalid", `Unknown priority: ${String(input.priority)}`);
     }
 
-    return this.#transaction((board) => {
+    return this.#transaction(async (board) => {
       const now = this.#now();
-      const id = this.#uniqueTaskId(board);
+      const id = await this.#nextTaskId(board);
       const task: Task = {
         id,
         title,
@@ -269,41 +279,10 @@ export class BoardStore {
   }
 
   async #withLock<T>(run: () => Promise<T>): Promise<T> {
-    const lockPath = join(this.directory, LOCK_NAME);
-    const deadline = Date.now() + this.#lockTimeoutMs;
-    let acquired = false;
-
-    while (!acquired) {
-      try {
-        await mkdir(lockPath);
-        acquired = true;
-      } catch (error) {
-        if (!isExists(error)) throw error;
-        let age = 0;
-        try {
-          age = Date.now() - (await stat(lockPath)).mtimeMs;
-        } catch {
-          age = 0;
-        }
-        if (age > LOCK_STALE_MS) {
-          await rm(lockPath, { recursive: true, force: true });
-          continue;
-        }
-        if (Date.now() > deadline) {
-          throw new BoardError(
-            "locked",
-            `Timed out waiting for the board lock (${lockPath}). Another writer may be stuck.`,
-          );
-        }
-        await sleep(10 + Math.random() * 15);
-      }
-    }
-
-    try {
-      return await run();
-    } finally {
-      await rm(lockPath, { recursive: true, force: true }).catch(() => {});
-    }
+    return withLock(join(this.directory, LOCK_NAME), run, {
+      what: "board",
+      timeoutMs: this.#lockTimeoutMs,
+    });
   }
 
   async #readRaw(): Promise<string | null> {
@@ -341,13 +320,17 @@ export class BoardStore {
     return basename(this.directory) || DEFAULT_TITLE;
   }
 
-  #uniqueTaskId(board: Board): string {
-    let max = 0;
-    for (const task of board.tasks) {
-      const match = /^TASK-(\d+)$/.exec(task.id);
-      if (match) max = Math.max(max, Number(match[1]));
+  /**
+   * Allocates the next id from the user-wide daily sequence. Ids already on
+   * this board are skipped, so a restored or copied board cannot gain a
+   * duplicate while every allocation still advances the shared counter.
+   */
+  async #nextTaskId(board: Board): Promise<string> {
+    const used = new Set(board.tasks.map((task) => task.id));
+    for (;;) {
+      const id = await this.#sequence.next();
+      if (!used.has(id)) return id;
     }
-    return `TASK-${max + 1}`;
   }
 }
 
@@ -364,9 +347,3 @@ function normalizeBody(value: string): string {
 function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
 }
-
-function isExists(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException | null)?.code === "EEXIST";
-}
-
-

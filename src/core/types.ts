@@ -99,6 +99,7 @@ export type BoardErrorCode =
   | "already_exists"
   | "invalid"
   | "locked"
+  | "exhausted"
   | "io";
 
 export class BoardError extends Error {

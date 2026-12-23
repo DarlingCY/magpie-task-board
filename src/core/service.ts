@@ -35,6 +35,8 @@ export interface TaskBoardServiceOptions {
   /** Project id, name, or folder used when a call omits `project`. */
   defaultProject?: string;
   now?: () => string;
+  /** Shared task-numbering state; defaults to the user's config file. */
+  numberingFile?: string;
 }
 
 export interface ResolvedProject {
@@ -62,6 +64,7 @@ export class TaskBoardService {
   readonly projects: ProjectRegistry;
   readonly #defaultProject: string | undefined;
   readonly #now: (() => string) | undefined;
+  readonly #numberingFile: string | undefined;
 
   constructor(options: TaskBoardServiceOptions = {}) {
     this.projects = new ProjectRegistry({
@@ -70,6 +73,7 @@ export class TaskBoardService {
     });
     this.#defaultProject = options.defaultProject;
     this.#now = options.now;
+    this.#numberingFile = options.numberingFile;
   }
 
   listProjects(): Promise<ProjectInfo[]> {
@@ -88,11 +92,7 @@ export class TaskBoardService {
   async migrateLegacyBoards(): Promise<number> {
     let migrated = 0;
     for (const project of await this.projects.list()) {
-      const store = new BoardStore(
-        project.directory,
-        this.#now ? { now: this.#now } : {},
-      );
-      if (await store.migrateLegacyStatuses()) migrated += 1;
+      if (await this.#store(project.directory).migrateLegacyStatuses()) migrated += 1;
     }
     return migrated;
   }
@@ -107,7 +107,7 @@ export class TaskBoardService {
     const entry = reference
       ? await this.projects.resolve(reference)
       : await this.#defaultEntry();
-    const store = new BoardStore(entry.directory, this.#now ? { now: this.#now } : {});
+    const store = this.#store(entry.directory);
     return {
       id: entry.id,
       directory: entry.directory,
@@ -273,6 +273,13 @@ export class TaskBoardService {
     }
     if (comment) return { ...task, comments: [...task.comments, comment] };
     return task;
+  }
+
+  #store(directory: string): BoardStore {
+    return new BoardStore(directory, {
+      now: this.#now,
+      numberingFile: this.#numberingFile,
+    });
   }
 
   async #defaultEntry(): Promise<RegisteredProject> {
