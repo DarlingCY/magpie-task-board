@@ -659,6 +659,83 @@ function renderInlineMarkdown(text) {
   return html;
 }
 
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+function stripSvgProlog(source) {
+  let rest = String(source ?? "").trim();
+  for (;;) {
+    if (rest.startsWith("<?xml")) {
+      const end = rest.indexOf("?>");
+      if (end === -1) return "";
+      rest = rest.slice(end + 2).trimStart();
+      continue;
+    }
+    if (rest.startsWith("<!--")) {
+      const end = rest.indexOf("-->");
+      if (end === -1) return "";
+      rest = rest.slice(end + 3).trimStart();
+      continue;
+    }
+    if (/^<!DOCTYPE\b/i.test(rest)) {
+      const end = rest.indexOf(">");
+      if (end === -1) return "";
+      rest = rest.slice(end + 1).trimStart();
+      continue;
+    }
+    return rest;
+  }
+}
+
+/** Returns static SVG markup safe to load through an <img>, or null when broken. */
+function svgPreviewSource(source) {
+  const rest = stripSvgProlog(source);
+  const opening = /^<svg(\s[^>]*)?>/i.exec(rest);
+  if (!opening) return null;
+  const attributes = opening[1] ?? "";
+  const candidate = /\bxmlns\s*=/i.test(attributes)
+    ? rest
+    : `<svg xmlns="${SVG_NAMESPACE}"${attributes}>${rest.slice(opening[0].length)}`;
+  try {
+    const parsed = new DOMParser().parseFromString(candidate, "image/svg+xml");
+    const root = parsed.documentElement;
+    if (!root || root.localName !== "svg" || root.namespaceURI !== SVG_NAMESPACE) {
+      return null;
+    }
+    if (parsed.getElementsByTagName("parsererror").length > 0) return null;
+  } catch {
+    return null;
+  }
+  return candidate;
+}
+
+function svgFallbackBlock(source) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "markdown-svg-fallback";
+  const note = document.createElement("span");
+  note.className = "markdown-svg-note";
+  note.textContent = "SVG 无法预览，显示原始代码";
+  const pre = document.createElement("pre");
+  const code = document.createElement("code");
+  code.textContent = source;
+  pre.append(code);
+  wrapper.append(note, pre);
+  return wrapper;
+}
+
+function svgPreviewImage(source) {
+  const image = document.createElement("img");
+  image.className = "markdown-svg";
+  image.alt = "SVG 图形";
+  image.decoding = "async";
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`;
+  image.addEventListener(
+    "error",
+    () => image.replaceWith(svgFallbackBlock(source)),
+    { once: true },
+  );
+  return image;
+}
+
 function renderMarkdown(source) {
   const root = document.createElement("div");
   root.className = "markdown";
@@ -672,16 +749,24 @@ function renderMarkdown(source) {
       continue;
     }
     if (/^```/.test(line)) {
+      const language = line.slice(3).trim();
       index += 1;
       const code = [];
       while (index < lines.length && !/^```\s*$/.test(lines[index])) {
         code.push(lines[index]);
         index += 1;
       }
+      const closed = index < lines.length;
       index += 1;
+      const content = code.join("\n");
+      if (/^svg$/i.test(language)) {
+        const svg = closed ? svgPreviewSource(content) : null;
+        root.append(svg ? svgPreviewImage(svg) : svgFallbackBlock(content));
+        continue;
+      }
       const pre = document.createElement("pre");
       const codeEl = document.createElement("code");
-      codeEl.textContent = code.join("\n");
+      codeEl.textContent = content;
       pre.append(codeEl);
       root.append(pre);
       continue;

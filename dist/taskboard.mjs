@@ -489,7 +489,7 @@ function parseBoard(source, options = {}) {
     }
     const last = current.comments.at(-1);
     if (last) {
-      last.lines.push(line.replace(/^ {1,4}/, ""));
+      last.lines.push(line.startsWith("  ") ? line.slice(2) : line.startsWith(" ") ? line.slice(1) : line);
     } else {
       current.comments.push({ createdAt: null, lines: [line.trim()] });
     }

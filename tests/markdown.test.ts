@@ -211,6 +211,61 @@ No id line.
     );
   });
 
+  test("round-trips multi-line svg fences in descriptions and comments", () => {
+    const description = [
+      "示意图：",
+      "",
+      "```svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120">',
+      '  <rect x="8" y="8" width="304" height="104" rx="12" fill="#eef2ff" />',
+      '  <text x="160" y="68" text-anchor="middle" font-size="18" fill="#1f2937">预览</text>',
+      "</svg>",
+      "```",
+      "",
+      "围栏后仍可阅读。",
+    ].join("\n");
+    const comment = [
+      "评论：",
+      "```svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">',
+      '  <circle cx="20" cy="20" r="10" fill="#22c55e" />',
+      "</svg>",
+      "```",
+    ].join("\n");
+    const source = [
+      "# SVG Board",
+      "",
+      "## To Do",
+      "",
+      "### Preview",
+      "- id: `TASK-7`",
+      "- priority: high",
+      "",
+      description,
+      "",
+      "#### Comments",
+      "",
+      "- **2026-12-01T10:00:00.000Z** — 评论：",
+      "  ```svg",
+      '  <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">',
+      '    <circle cx="20" cy="20" r="10" fill="#22c55e" />',
+      "  </svg>",
+      "  ```",
+      "",
+    ].join("\n");
+
+    const board = parseBoard(source, { now: NOW });
+    const task = board.tasks[0]!;
+    expect(task.description).toBe(description);
+    expect(task.comments[0]!.body).toBe(comment);
+
+    const rendered = serializeBoard(board);
+    expect(rendered).toContain(description);
+    expect(rendered.match(/```svg/g)).toHaveLength(2);
+    expect(rendered).toContain('    <circle cx="20" cy="20" r="10" fill="#22c55e" />');
+    expect(parseBoard(rendered, { now: NOW })).toEqual(board);
+  });
+
   test("creates and renders an empty board with all three columns", () => {
     const rendered = serializeBoard(createEmptyBoard("Empty"));
     expect(rendered).toBe(

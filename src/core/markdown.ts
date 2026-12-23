@@ -188,7 +188,11 @@ export function parseBoard(source: string, options: ParseOptions = {}): Board {
     }
     const last = current.comments.at(-1);
     if (last) {
-      last.lines.push(line.replace(/^ {1,4}/, ""));
+      // The canonical writer indents continuation lines by two spaces; strip
+      // only that indent (or a single lenient space) so inner indentation survives.
+      last.lines.push(
+        line.startsWith("  ") ? line.slice(2) : line.startsWith(" ") ? line.slice(1) : line,
+      );
     } else {
       current.comments.push({ createdAt: null, lines: [line.trim()] });
     }

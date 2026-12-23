@@ -1373,6 +1373,28 @@ select {
   font-weight: 600;
 }
 
+.markdown-svg {
+  display: block;
+  align-self: flex-start;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  margin: 2px 0;
+  border-radius: 8px;
+  background: var(--card-2);
+}
+
+.markdown-svg-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.markdown-svg-note {
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .comment-meta {
   display: flex;
   align-items: center;
