@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
+  CLIPBOARD_ASSET_CLEANUP_LOG,
+  CLIPBOARD_ASSET_DIR,
   CLIPBOARD_ASSET_MANIFEST,
   CLIPBOARD_IMAGE_LIMIT,
+  cleanupClipboardAssets,
   readClipboardAssetManifest,
   saveClipboardAssets,
 } from "../src/core/assets.ts";
@@ -14,6 +17,11 @@ import { cleanup, tempDir } from "./helpers.ts";
 
 const NOW = "2026-12-08T12:00:00.000Z";
 const dirs: string[] = [];
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+const windowsTest = process.platform === "win32" ? test : test.skip;
 
 async function makeStore(numberingFile?: string) {
   const dir = await tempDir();
@@ -433,5 +441,267 @@ Explain the API.
       "No TaskBoard.md",
     );
     expect(await store.exists()).toBe(false);
+  });
+
+  test("removes a managed screenshot after its last board reference is gone", async () => {
+    const store = await makeStore();
+    await store.init("Cleanup");
+    const dir = store.directory;
+    const [asset] = await saveClipboardAssets(dir, [{ bytes: PNG }], {
+      surface: "description",
+      now: () => NOW,
+    });
+    const file = join(dir, asset!.path);
+    const task = await store.createTask({
+      title: "Shot",
+      description: `![shot](${asset!.path})`,
+    });
+    expect(await stat(file).catch(() => null)).not.toBeNull();
+
+    await store.updateTask(task.id, { description: "shot removed" });
+    expect(await stat(file).catch(() => null)).toBeNull();
+    expect(await readClipboardAssetManifest(dir)).toEqual([]);
+    expect(await stat(join(dir, CLIPBOARD_ASSET_CLEANUP_LOG)).catch(() => null)).toBeNull();
+
+    // Saving again after the file is gone keeps working.
+    await expect(
+      store.updateTask(task.id, { description: "shot removed" }),
+    ).resolves.toBeDefined();
+    expect((await store.readTask(task.id)).description).toBe("shot removed");
+  });
+
+  test("removes a screenshot when its last referencing task is deleted", async () => {
+    const store = await makeStore();
+    await store.init("Delete task");
+    const dir = store.directory;
+    const [asset] = await saveClipboardAssets(dir, [{ bytes: PNG }], {
+      surface: "description",
+      now: () => NOW,
+    });
+    const task = await store.createTask({
+      title: "Shot",
+      description: `![shot](${asset!.path})`,
+    });
+
+    await store.deleteTask(task.id);
+    expect(await stat(join(dir, asset!.path)).catch(() => null)).toBeNull();
+    expect(await readClipboardAssetManifest(dir)).toEqual([]);
+  });
+
+  test("keeps a shared screenshot until its last equivalent reference is gone", async () => {
+    const store = await makeStore();
+    await store.init("Shared");
+    const dir = store.directory;
+    const [asset] = await saveClipboardAssets(dir, [{ bytes: PNG }], {
+      surface: "comment",
+      now: () => NOW,
+    });
+    const file = join(dir, asset!.path);
+    const percentEncoded = asset!.path.replace("/", "%2F");
+
+    const first = await store.createTask({
+      title: "First",
+      description: `![shot](${percentEncoded})`,
+    });
+    const second = await store.createTask({ title: "Second" });
+    await store.moveTask(second.id, "confirm");
+    const comment = await store.addComment(
+      second.id,
+      `![shot](<.${asset!.path.replaceAll("/", "\\\\")}>)`,
+    );
+
+    await store.updateTask(first.id, { description: "shot removed" });
+    expect(await stat(file).catch(() => null)).not.toBeNull();
+    expect(await readClipboardAssetManifest(dir)).toHaveLength(1);
+
+    await store.deleteComment(second.id, comment.id);
+    expect(await stat(file).catch(() => null)).toBeNull();
+    expect(await readClipboardAssetManifest(dir)).toEqual([]);
+  });
+
+  test("matches the reference casing the file system actually accepts", async () => {
+    const store = await makeStore();
+    await store.init("Case");
+    const dir = store.directory;
+    const [asset] = await saveClipboardAssets(dir, [{ bytes: PNG }], {
+      surface: "description",
+      now: () => NOW,
+    });
+    const name = asset!.path.slice(CLIPBOARD_ASSET_DIR.length + 1);
+    const upper = `.TASKBOARD/ASSETS/${name.toUpperCase()}`;
+    const caseInsensitive = await stat(join(dir, ".TASKBOARD")).then(
+      () => true,
+      () => false,
+    );
+    await store.createTask({
+      title: "Case",
+      description: `![shot](${upper})`,
+    });
+    const disposable = await store.createTask({ title: "Other" });
+
+    // Removing another task re-checks the whole board; the differently-cased
+    // reference protects the file only where the file system resolves it.
+    await store.deleteTask(disposable.id);
+    const file = join(dir, asset!.path);
+    if (caseInsensitive) {
+      expect(await stat(file).catch(() => null)).not.toBeNull();
+      expect(await readClipboardAssetManifest(dir)).toHaveLength(1);
+    } else {
+      expect(await stat(file).catch(() => null)).toBeNull();
+    }
+  });
+
+  test("only deletes the project's own copy of a shared screenshot name", async () => {
+    const first = await makeStore();
+    const second = await makeStore();
+    await first.init("First");
+    await second.init("Second");
+    const [firstAsset] = await saveClipboardAssets(first.directory, [{ bytes: PNG }], {
+      surface: "description",
+      now: () => NOW,
+    });
+    const [secondAsset] = await saveClipboardAssets(second.directory, [{ bytes: PNG }], {
+      surface: "description",
+      now: () => NOW,
+    });
+    expect(firstAsset!.path).toBe(secondAsset!.path);
+    const firstTask = await first.createTask({
+      title: "Shot",
+      description: `![shot](${firstAsset!.path})`,
+    });
+    const secondTask = await second.createTask({
+      title: "Shot",
+      description: `![shot](${secondAsset!.path})`,
+    });
+
+    await first.updateTask(firstTask.id, { description: "gone" });
+    expect(await stat(join(first.directory, firstAsset!.path)).catch(() => null)).toBeNull();
+    expect(await stat(join(second.directory, secondAsset!.path)).catch(() => null)).not.toBeNull();
+    expect(await readClipboardAssetManifest(second.directory)).toHaveLength(1);
+    expect(await second.readTask(secondTask.id)).toBeDefined();
+  });
+
+  test("leaves manual and replaced files alone and forgets only the stale record", async () => {
+    const store = await makeStore();
+    await store.init("Manual");
+    const dir = store.directory;
+    const [asset] = await saveClipboardAssets(dir, [{ bytes: PNG }], {
+      surface: "description",
+      now: () => NOW,
+    });
+    const assetsDir = join(dir, CLIPBOARD_ASSET_DIR);
+    const manual = join(assetsDir, "manual.png");
+    await writeFile(manual, PNG);
+    const task = await store.createTask({
+      title: "Shot",
+      description: `![shot](${asset!.path})`,
+    });
+
+    await writeFile(join(dir, asset!.path), "replaced by hand");
+    await store.updateTask(task.id, { description: "gone" });
+    expect((await readFile(manual)).equals(PNG)).toBe(true);
+    expect(await readFile(join(dir, asset!.path), "utf8")).toBe("replaced by hand");
+    expect(await readClipboardAssetManifest(dir)).toEqual([]);
+  });
+
+  test("does not delete a linked screenshot or the file it points at", async () => {
+    const base = await tempDir();
+    dirs.push(base);
+    const project = join(base, "project");
+    const assetsDir = join(project, CLIPBOARD_ASSET_DIR);
+    const outside = join(base, "outside.png");
+    await mkdir(assetsDir, { recursive: true });
+    await writeFile(outside, PNG);
+    const name = `screenshot-20261208-120000-${createHash("sha256")
+      .update(PNG)
+      .digest("hex")
+      .slice(0, 16)}.png`;
+    let linked = false;
+    try {
+      await symlink(outside, join(assetsDir, name), "file");
+      linked = true;
+    } catch {
+      // Creating a link can need privileges on some Windows setups.
+    }
+    if (!linked) return;
+    await writeFile(
+      join(assetsDir, "manifest.json"),
+      JSON.stringify({
+        version: 1,
+        assets: [
+          {
+            path: `${CLIPBOARD_ASSET_DIR}/${name}`,
+            createdAt: NOW,
+            sha256: createHash("sha256").update(PNG).digest("hex"),
+            bytes: PNG.byteLength,
+            type: "image/png",
+            source: "clipboard-description",
+          },
+        ],
+      }),
+    );
+
+    const result = await cleanupClipboardAssets(project, "# Board\n");
+    expect(result.failures).toEqual([]);
+    expect(result.removed).toEqual([]);
+    expect(await stat(outside).catch(() => null)).not.toBeNull();
+    expect((await lstat(join(assetsDir, name))).isSymbolicLink()).toBe(true);
+  });
+
+  windowsTest("keeps the board and files when the board write fails", async () => {
+    const store = await makeStore();
+    await store.init("Write failure");
+    const dir = store.directory;
+    const [asset] = await saveClipboardAssets(dir, [{ bytes: PNG }], {
+      surface: "description",
+      now: () => NOW,
+    });
+    const task = await store.createTask({
+      title: "Shot",
+      description: `![shot](${asset!.path})`,
+    });
+
+    await chmod(store.filePath, 0o444);
+    try {
+      await expect(
+        store.updateTask(task.id, { description: "gone" }),
+      ).rejects.toBeInstanceOf(BoardError);
+    } finally {
+      await chmod(store.filePath, 0o666);
+    }
+    expect(await readFile(store.filePath, "utf8")).toContain(asset!.path);
+    expect(await stat(join(dir, asset!.path)).catch(() => null)).not.toBeNull();
+    expect(await readClipboardAssetManifest(dir)).toHaveLength(1);
+    expect((await store.readTask(task.id)).description).toContain(asset!.path);
+  });
+
+  test("reports a failed delete and retries it on the next pass", async () => {
+    const store = await makeStore();
+    await store.init("Delete failure");
+    const dir = store.directory;
+    const [asset] = await saveClipboardAssets(dir, [{ bytes: PNG }], {
+      surface: "description",
+      now: () => NOW,
+    });
+    const file = join(dir, asset!.path);
+
+    const failed = await cleanupClipboardAssets(dir, "# Board\n", {
+      removeFile: async () => {
+        throw new Error("EBUSY: file is locked");
+      },
+    });
+    expect(failed.removed).toEqual([]);
+    expect(failed.failures.join("\n")).toContain(asset!.path);
+    expect(await stat(file).catch(() => null)).not.toBeNull();
+    expect(await readClipboardAssetManifest(dir)).toHaveLength(1);
+    const report = await readFile(join(dir, CLIPBOARD_ASSET_CLEANUP_LOG), "utf8");
+    expect(report).toContain(asset!.path);
+
+    const retried = await cleanupClipboardAssets(dir, "# Board\n");
+    expect(retried.removed).toEqual([asset!.path]);
+    expect(retried.failures).toEqual([]);
+    expect(await stat(file).catch(() => null)).toBeNull();
+    expect(await readClipboardAssetManifest(dir)).toEqual([]);
+    expect(await stat(join(dir, CLIPBOARD_ASSET_CLEANUP_LOG)).catch(() => null)).toBeNull();
   });
 });

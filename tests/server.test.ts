@@ -938,4 +938,115 @@ describe("HTTP board UI server", () => {
     });
     expect(unauth.status).toBe(401);
   });
+
+  test("cleans pasted screenshots when the page drops their last reference", async () => {
+    const token = "{{SECRET_tbtok3}}";
+    const base = await tempDir();
+    dirs.push(base);
+    const directory = join(base, "page-cleanup");
+    await mkdir(directory, { recursive: true });
+    const { server } = await makeServer({ token, projects: [directory] });
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const upload = await fetch(
+      `${server.url}/api/projects/assets?project=page-cleanup`,
+      {
+        method: "POST",
+        headers: { "x-taskboard-token": token },
+        body: assetForm([{ bytes: png }]),
+      },
+    );
+    expect(upload.status).toBe(201);
+    const { assets } = (await upload.json()) as {
+      assets: Array<{ path: string }>;
+    };
+    const asset = assets[0]!;
+
+    const call = async <T>(
+      path: string,
+      body: unknown,
+      method = "POST",
+    ): Promise<{ status: number; data: T }> => {
+      const response = await fetch(`${server.url}${path}`, {
+        method,
+        headers: {
+          "content-type": "application/json",
+          "x-taskboard-token": token,
+        },
+        body: JSON.stringify(body),
+      });
+      const text = await response.text();
+      return {
+        status: response.status,
+        data: (text ? JSON.parse(text) : null) as T,
+      };
+    };
+
+    const created = await call<Task>("/api/tasks?project=page-cleanup", {
+      title: "Shot",
+      description: `![shot](${asset.path})`,
+    });
+    expect(created.status).toBe(201);
+    const comment = await call<Comment>(
+      `/api/tasks/${created.data.id}/comments?project=page-cleanup`,
+      { body: `![shot](${asset.path})` },
+    );
+    expect(comment.status).toBe(201);
+
+    const patched = await call<Task>(
+      `/api/tasks/${created.data.id}?project=page-cleanup`,
+      { description: "shot removed" },
+      "PATCH",
+    );
+    expect(patched.status).toBe(200);
+    expect(await Bun.file(join(directory, asset.path)).exists()).toBe(true);
+    const preview = await fetch(
+      `${server.url}/api/projects/image?project=page-cleanup&path=${encodeURIComponent(asset.path)}`,
+      { headers: { "x-taskboard-token": token } },
+    );
+    expect(preview.status).toBe(200);
+    expect(new Uint8Array(await preview.arrayBuffer())).toEqual(
+      new Uint8Array(png),
+    );
+
+    const deleted = await call(
+      `/api/tasks/${created.data.id}/comments/${comment.data.id}?project=page-cleanup`,
+      {},
+      "DELETE",
+    );
+    expect(deleted.status).toBe(200);
+    expect(await Bun.file(join(directory, asset.path)).exists()).toBe(false);
+
+    const image = await fetch(
+      `${server.url}/api/projects/image?project=page-cleanup&path=${encodeURIComponent(asset.path)}`,
+      { headers: { "x-taskboard-token": token } },
+    );
+    expect(image.status).toBe(404);
+
+    const again = await fetch(
+      `${server.url}/api/projects/assets?project=page-cleanup`,
+      {
+        method: "POST",
+        headers: { "x-taskboard-token": token },
+        body: assetForm([{ bytes: png }]),
+      },
+    );
+    expect(again.status).toBe(201);
+    const rerecorded = (await again.json()) as { assets: Array<{ path: string }> };
+    const path = rerecorded.assets[0]!.path;
+    const doomed = await call<Task>("/api/tasks?project=page-cleanup", {
+      title: "Delete me",
+      description: `![shot](${path})`,
+    });
+    expect(doomed.status).toBe(201);
+    const removed = await call(
+      `/api/tasks/${doomed.data.id}?project=page-cleanup`,
+      {},
+      "DELETE",
+    );
+    expect(removed.status).toBe(200);
+    expect(await Bun.file(join(directory, path)).exists()).toBe(false);
+  });
 });
