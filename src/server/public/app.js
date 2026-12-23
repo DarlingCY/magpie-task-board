@@ -580,6 +580,7 @@ function closeAllSelects() {
 function chooseSelectOption(widget, option) {
   if (option.classList.contains("disabled")) return;
   widget.select.value = option.dataset.value;
+  widget.select.dispatchEvent(new Event("change", { bubbles: true }));
   renderSelect(widget);
   closeSelect(widget, true);
 }
@@ -646,9 +647,39 @@ function escapeHtml(text) {
     .replaceAll("'", "&#39;");
 }
 
+const IMAGE_PLACEHOLDER =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+/** Markup for ![说明](地址); the src arrives already HTML-escaped. */
+function imageMarkup(alt, src) {
+  const value = src.trim();
+  if (/^https?:\/\//i.test(value)) {
+    return `<img class="markdown-image" src="${value}" alt="${alt}" data-external="1" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`;
+  }
+  const projectPath =
+    value.length > 0 &&
+    !value.startsWith("/") &&
+    !value.startsWith("\\") &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(value);
+  if (projectPath) {
+    return `<img class="markdown-image" src="${IMAGE_PLACEHOLDER}" alt="${alt}" data-project-path="${value}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`;
+  }
+  return `<span class="markdown-image-fallback" title="${value}">${alt || "图片"} · 不支持该图片地址</span>`;
+}
+
 function renderInlineMarkdown(text) {
+  const tokens = [];
+  const tokenize = (html) => {
+    tokens.push(html);
+    return `\u0001${tokens.length - 1}\u0002`;
+  };
   let html = escapeHtml(text);
-  html = html.replace(/`([^`\n]+)`/g, (_, code) => `<code>${code}</code>`);
+  html = html.replace(/`([^`\n]+)`/g, (_, code) =>
+    tokenize(`<code>${code}</code>`),
+  );
+  html = html.replace(/!\[([^\]\n]*)\]\(([^)\s]+)\)/g, (_, alt, src) =>
+    tokenize(imageMarkup(alt, src)),
+  );
   html = html.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
     const safe = /^(https?:\/\/|mailto:)/i.test(url) ? url : "#";
     return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${label}</a>`;
@@ -656,7 +687,73 @@ function renderInlineMarkdown(text) {
   html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   html = html.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
   html = html.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-  return html;
+  return html.replace(/\u0001(\d+)\u0002/g, (_, index) => tokens[Number(index)] ?? "");
+}
+
+const projectImageCache = new Map();
+
+async function requestProjectImage(projectId, path) {
+  const response = await fetch(
+    `/api/projects/image?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}`,
+    { headers: TOKEN ? { "x-taskboard-token": TOKEN } : {} },
+  );
+  if (!response.ok) {
+    let message = `图片无法加载（${response.status}）`;
+    try {
+      const data = JSON.parse(await response.text());
+      if (data?.error) message = data.error;
+    } catch {
+      // Keep the status message when the server body is not JSON.
+    }
+    throw new Error(message);
+  }
+  return URL.createObjectURL(await response.blob());
+}
+
+/** Fetches project images with the board token header, never in the URL. */
+function projectImageUrl(projectId, path) {
+  const key = `${projectId}\u0000${path}`;
+  let entry = projectImageCache.get(key);
+  if (!entry) {
+    entry = requestProjectImage(projectId, path);
+    projectImageCache.set(key, entry);
+    entry.catch(() => projectImageCache.delete(key));
+  }
+  return entry;
+}
+
+function replaceImageWithFallback(image, message) {
+  const fallback = document.createElement("span");
+  fallback.className = "markdown-image-fallback";
+  fallback.title = image.dataset.projectPath || image.src;
+  fallback.textContent = `${image.alt || "图片"} · ${message}`;
+  image.replaceWith(fallback);
+}
+
+function hydrateMarkdownImages(root, projectId) {
+  for (const image of root.querySelectorAll("img.markdown-image")) {
+    image.addEventListener(
+      "error",
+      () => replaceImageWithFallback(image, "图片无法加载"),
+      { once: true },
+    );
+    const path = image.dataset.projectPath;
+    if (path === undefined) continue;
+    if (!projectId) {
+      replaceImageWithFallback(image, "未选择项目，无法读取项目图片");
+      continue;
+    }
+    projectImageUrl(projectId, path).then(
+      (url) => {
+        if (image.isConnected) image.src = url;
+      },
+      (error) => {
+        if (image.isConnected) {
+          replaceImageWithFallback(image, error.message || "图片无法加载");
+        }
+      },
+    );
+  }
 }
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
@@ -736,7 +833,7 @@ function svgPreviewImage(source) {
   return image;
 }
 
-function renderMarkdown(source) {
+function renderMarkdown(source, context = {}) {
   const root = document.createElement("div");
   root.className = "markdown";
   const lines = String(source ?? "").replace(/\r\n?/g, "\n").split("\n");
@@ -824,7 +921,20 @@ function renderMarkdown(source) {
     }
     push(`<p>${paragraph.map(renderInlineMarkdown).join("<br />")}</p>`);
   }
+  hydrateMarkdownImages(root, context.projectId ?? null);
   return root;
+}
+
+function descriptionProjectId() {
+  if (state.editingTaskId) {
+    return (
+      state.editingProject ??
+      (state.selected === ALL_TASKS ? null : state.selected)
+    );
+  }
+  const field = $("#task-project-field");
+  if (!field.hidden) return $("#task-project").value || null;
+  return state.selected === ALL_TASKS ? null : state.selected;
 }
 
 function renderDescriptionPreview() {
@@ -838,7 +948,7 @@ function renderDescriptionPreview() {
     preview.append(empty);
     return;
   }
-  preview.append(renderMarkdown(source));
+  preview.append(renderMarkdown(source, { projectId: descriptionProjectId() }));
 }
 
 function autoGrowDescription() {
@@ -875,7 +985,9 @@ function toggleCommentMode(button) {
   const comment = task?.comments.find((entry) => entry.id === button.dataset.commentId);
   if (!comment) return;
   if (body.dataset.mode === "source") {
-    body.replaceChildren(renderMarkdown(comment.body));
+    body.replaceChildren(
+      renderMarkdown(comment.body, { projectId: taskProjectId(task) }),
+    );
     body.dataset.mode = "preview";
     button.textContent = "源码";
   } else {
@@ -960,7 +1072,9 @@ function renderComments(task) {
     const body = document.createElement("div");
     body.className = "comment-body";
     body.dataset.mode = "preview";
-    body.append(renderMarkdown(comment.body));
+    body.append(
+      renderMarkdown(comment.body, { projectId: taskProjectId(task) }),
+    );
     const meta = document.createElement("div");
     meta.className = "comment-meta";
     const time = document.createElement("time");
@@ -1407,6 +1521,11 @@ function bindEvents() {
     button.addEventListener("click", () => setDescriptionMode(button.dataset.descriptionMode));
   }
   $("#task-description").addEventListener("input", autoGrowDescription);
+  $("#task-project").addEventListener("change", () => {
+    if (state.editingTaskId) return;
+    state.editingProject = $("#task-project").value || null;
+    if (!$("#task-description-preview").hidden) renderDescriptionPreview();
+  });
   for (const button of document.querySelectorAll("[data-close-dialog]")) {
     button.addEventListener("click", () => {
       document.getElementById(button.dataset.closeDialog)?.close();

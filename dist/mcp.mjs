@@ -1,19 +1,14 @@
 #!/usr/bin/env node
 
 // src/mcp/bin.ts
-import { resolve as resolve4 } from "node:path";
+import { resolve as resolve5 } from "node:path";
 
 // src/core/service.ts
-import { stat as stat4 } from "node:fs/promises";
+import { stat as stat5 } from "node:fs/promises";
 
-// src/core/store.ts
-import { setTimeout as sleep3 } from "node:timers/promises";
-import { mkdir as mkdir3, readFile as readFile2, rename as rename2, rm as rm3, stat as stat2, writeFile as writeFile2 } from "node:fs/promises";
-import { basename, join as join2, resolve as resolve2 } from "node:path";
-
-// src/core/lock.ts
-import { mkdir, rm, stat } from "node:fs/promises";
-import { setTimeout as sleep } from "node:timers/promises";
+// src/core/images.ts
+import { readFile, realpath, stat } from "node:fs/promises";
+import { isAbsolute, relative, resolve } from "node:path";
 
 // src/core/types.ts
 var TASK_STATUSES = ["confirm", "todo", "in-progress"];
@@ -57,7 +52,144 @@ function groupColumns(tasks) {
   }));
 }
 
+// src/core/images.ts
+var PROJECT_IMAGE_LIMIT = 20 * 1024 * 1024;
+var MAX_PATH_LENGTH = 2048;
+var CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+var PROTOCOL = /^[a-z][a-z0-9+.-]*:/i;
+var DRIVE = /^[a-z]:/i;
+function normalizeProjectImagePath(raw) {
+  const value = String(raw ?? "").trim();
+  if (!value)
+    throw new BoardError("invalid", "图片路径不能为空。");
+  let decoded;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    throw new BoardError("invalid", "图片路径编码无效。");
+  }
+  if (decoded.length > MAX_PATH_LENGTH)
+    throw new BoardError("invalid", "图片路径过长。");
+  if (CONTROL_CHARACTERS.test(decoded))
+    throw new BoardError("invalid", "图片路径包含非法字符。");
+  if (decoded.startsWith("/") || decoded.startsWith("\\") || DRIVE.test(decoded) || PROTOCOL.test(decoded)) {
+    throw new BoardError("invalid", "图片路径必须是项目内的相对路径。");
+  }
+  const segments = decoded.split(/[\\/]+/).filter(Boolean);
+  if (segments.length === 0)
+    throw new BoardError("invalid", "图片路径不能为空。");
+  for (const segment of segments) {
+    if (segment === "." || segment === "..") {
+      throw new BoardError("invalid", "图片路径不能包含 . 或 .. 目录。");
+    }
+    if (segment.includes(":"))
+      throw new BoardError("invalid", "图片路径包含非法字符。");
+  }
+  return segments.join("/");
+}
+async function readProjectImageFile(directory, rawPath) {
+  const relativePath = normalizeProjectImagePath(rawPath);
+  let root;
+  try {
+    root = await realpath(directory);
+  } catch {
+    throw new BoardError("not_found", "项目目录不存在。");
+  }
+  const candidate = resolve(root, relativePath);
+  let real;
+  try {
+    real = await realpath(candidate);
+  } catch {
+    throw new BoardError("not_found", "图片不存在。");
+  }
+  const inside = relative(root, real);
+  if (!inside || isAbsolute(inside) || inside.split(/[\\/]/).includes("..")) {
+    throw new BoardError("invalid", "图片路径超出项目目录。");
+  }
+  const info = await stat(real);
+  if (!info.isFile())
+    throw new BoardError("not_found", "图片不存在。");
+  if (info.size > PROJECT_IMAGE_LIMIT)
+    throw new BoardError("invalid", "图片文件超过 20 MB。");
+  const bytes = await readFile(real);
+  if (bytes.byteLength > PROJECT_IMAGE_LIMIT) {
+    throw new BoardError("invalid", "图片文件超过 20 MB。");
+  }
+  const kind = sniffImage(bytes);
+  if (!kind) {
+    throw new BoardError("invalid", "只支持 PNG、JPEG、GIF、WebP 和 SVG 图片。");
+  }
+  return { bytes, type: kind.type, svg: kind.svg };
+}
+var PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+function sniffImage(bytes) {
+  if (startsWith(bytes, PNG_SIGNATURE)) {
+    return { type: "image/png", svg: false };
+  }
+  if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) {
+    return { type: "image/jpeg", svg: false };
+  }
+  if (ascii(bytes, 0, 6) === "GIF87a" || ascii(bytes, 0, 6) === "GIF89a") {
+    return { type: "image/gif", svg: false };
+  }
+  if (ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 4) === "WEBP") {
+    return { type: "image/webp", svg: false };
+  }
+  if (looksLikeSvg(bytes))
+    return { type: "image/svg+xml", svg: true };
+  return null;
+}
+function looksLikeSvg(bytes) {
+  const head = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, 4096));
+  let rest = head.replace(/^\uFEFF/, "").trimStart();
+  for (;; ) {
+    if (rest.startsWith("<?xml")) {
+      const end = rest.indexOf("?>");
+      if (end === -1)
+        return false;
+      rest = rest.slice(end + 2).trimStart();
+      continue;
+    }
+    if (rest.startsWith("<!--")) {
+      const end = rest.indexOf("-->");
+      if (end === -1)
+        return false;
+      rest = rest.slice(end + 3).trimStart();
+      continue;
+    }
+    if (/^<!DOCTYPE\b/i.test(rest)) {
+      const end = rest.indexOf(">");
+      if (end === -1)
+        return false;
+      rest = rest.slice(end + 1).trimStart();
+      continue;
+    }
+    return /^<svg(?:\s|>|\/)/i.test(rest);
+  }
+}
+function ascii(bytes, start, length) {
+  if (bytes.length < start + length)
+    return "";
+  let text = "";
+  for (let index = start;index < start + length; index += 1) {
+    text += String.fromCharCode(bytes[index] ?? 0);
+  }
+  return text;
+}
+function startsWith(bytes, signature) {
+  if (bytes.length < signature.length)
+    return false;
+  return signature.every((byte, index) => bytes[index] === byte);
+}
+
+// src/core/store.ts
+import { setTimeout as sleep3 } from "node:timers/promises";
+import { mkdir as mkdir3, readFile as readFile3, rename as rename2, rm as rm3, stat as stat3, writeFile as writeFile2 } from "node:fs/promises";
+import { basename, join as join2, resolve as resolve3 } from "node:path";
+
 // src/core/lock.ts
+import { mkdir, rm, stat as stat2 } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 var DEFAULT_TIMEOUT_MS = 5000;
 var DEFAULT_STALE_MS = 30000;
 function isExists(error) {
@@ -78,7 +210,7 @@ async function withLock(lockPath, run, options = {}) {
         throw error;
       let age = 0;
       try {
-        age = Date.now() - (await stat(lockPath)).mtimeMs;
+        age = Date.now() - (await stat2(lockPath)).mtimeMs;
       } catch {
         age = 0;
       }
@@ -100,9 +232,9 @@ async function withLock(lockPath, run, options = {}) {
 }
 
 // src/core/numbering.ts
-import { mkdir as mkdir2, readFile, rename, rm as rm2, writeFile } from "node:fs/promises";
+import { mkdir as mkdir2, readFile as readFile2, rename, rm as rm2, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve as resolve2 } from "node:path";
 import { setTimeout as sleep2 } from "node:timers/promises";
 
 // src/core/json.ts
@@ -119,7 +251,7 @@ var NUMBERING_FILE_ENV = "TASKBOARD_NUMBERING_FILE";
 function defaultNumberingFile() {
   const configured = process.env[NUMBERING_FILE_ENV]?.trim();
   if (configured)
-    return resolve(configured);
+    return resolve2(configured);
   return join(homedir(), ".config", "magpie", "magpie-task-board", NUMBERING_FILE_NAME);
 }
 function beijingDate(now) {
@@ -153,7 +285,7 @@ class TaskNumberSequence {
   #now;
   #lockTimeoutMs;
   constructor(options) {
-    this.file = resolve(options.file ?? defaultNumberingFile());
+    this.file = resolve2(options.file ?? defaultNumberingFile());
     this.#now = options.now;
     this.#lockTimeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
   }
@@ -181,7 +313,7 @@ class TaskNumberSequence {
   async#read() {
     let raw;
     try {
-      raw = await readFile(this.file, "utf8");
+      raw = await readFile2(this.file, "utf8");
     } catch (error) {
       if (error?.code === "ENOENT")
         return null;
@@ -585,7 +717,7 @@ class BoardStore {
   #lockTimeoutMs;
   #sequence;
   constructor(directory, options = {}) {
-    this.directory = resolve2(directory);
+    this.directory = resolve3(directory);
     this.filePath = join2(this.directory, BOARD_FILE_NAME);
     this.#now = options.now ?? (() => new Date().toISOString());
     this.#lockTimeoutMs = options.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
@@ -597,7 +729,7 @@ class BoardStore {
   }
   async exists() {
     try {
-      const info = await stat2(this.filePath);
+      const info = await stat3(this.filePath);
       return info.isFile();
     } catch (error) {
       if (isMissing(error))
@@ -786,7 +918,7 @@ class BoardStore {
   }
   async#readRaw() {
     try {
-      return await readFile2(this.filePath, "utf8");
+      return await readFile3(this.filePath, "utf8");
     } catch (error) {
       if (isMissing(error))
         return null;
@@ -836,8 +968,8 @@ function isMissing(error) {
 }
 
 // src/core/projects.ts
-import { mkdir as mkdir4, readdir, readFile as readFile3, rename as rename3, rm as rm4, stat as stat3, writeFile as writeFile3 } from "node:fs/promises";
-import { basename as basename2, dirname as dirname2, isAbsolute, join as join3, resolve as resolve3 } from "node:path";
+import { mkdir as mkdir4, readdir, readFile as readFile4, rename as rename3, rm as rm4, stat as stat4, writeFile as writeFile3 } from "node:fs/promises";
+import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute2, join as join3, resolve as resolve4 } from "node:path";
 var MAX_PARSE_BYTES = 4 * 1024 * 1024;
 function projectSlug(directory) {
   const id = basename2(directory).normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -850,10 +982,10 @@ class ProjectRegistry {
   #loaded = false;
   #loading = null;
   constructor(options = {}) {
-    this.file = options.file ? resolve3(options.file) : null;
+    this.file = options.file ? resolve4(options.file) : null;
     this.#entries = [];
     for (const seed of options.projects ?? []) {
-      const directory = resolve3(seed.directory);
+      const directory = resolve4(seed.directory);
       this.#entries.push({
         id: uniqueId(projectSlug(directory), this.#entries),
         directory
@@ -873,10 +1005,10 @@ class ProjectRegistry {
     const value = directory.trim();
     if (!value)
       throw new BoardError("invalid", "Project folder is required.");
-    if (!isAbsolute(value)) {
+    if (!isAbsolute2(value)) {
       throw new BoardError("invalid", "Project folder must be an absolute path.");
     }
-    const target = resolve3(value);
+    const target = resolve4(value);
     const existing = this.#byDirectory(target);
     const store = new BoardStore(existing?.directory ?? target);
     if (await store.exists()) {
@@ -908,8 +1040,8 @@ class ProjectRegistry {
     const byId = this.#entries.find((entry) => entry.id === value) ?? this.#entries.find((entry) => entry.id.toLowerCase() === value.toLowerCase());
     if (byId)
       return byId;
-    if (isAbsolute(value) || basename2(value) === BOARD_FILE_NAME) {
-      const target = basename2(value) === BOARD_FILE_NAME ? dirname2(value) : resolve3(value);
+    if (isAbsolute2(value) || basename2(value) === BOARD_FILE_NAME) {
+      const target = basename2(value) === BOARD_FILE_NAME ? dirname2(value) : resolve4(value);
       const byPath = this.#byDirectory(target);
       if (byPath)
         return byPath;
@@ -953,7 +1085,7 @@ class ProjectRegistry {
       return;
     let raw;
     try {
-      raw = await readFile3(this.file, "utf8");
+      raw = await readFile4(this.file, "utf8");
     } catch (error) {
       if (error?.code === "ENOENT")
         return;
@@ -977,7 +1109,7 @@ class ProjectRegistry {
       const directory = typeof record.directory === "string" ? record.directory.trim() : "";
       if (!directory)
         continue;
-      const resolved = isAbsolute(directory) ? resolve3(directory) : resolve3(dirname2(this.file), directory);
+      const resolved = isAbsolute2(directory) ? resolve4(directory) : resolve4(dirname2(this.file), directory);
       const id = typeof record.id === "string" && record.id.trim() ? record.id.trim() : projectSlug(resolved);
       this.#entries.push({
         id: uniqueId(id, this.#entries),
@@ -1012,10 +1144,10 @@ async function describeProject(entry) {
   let board = null;
   let updatedAt = null;
   try {
-    const info = await stat3(store.filePath);
+    const info = await stat4(store.filePath);
     updatedAt = info.mtime.toISOString();
     if (info.size <= MAX_PARSE_BYTES) {
-      const source = await readFile3(store.filePath, "utf8");
+      const source = await readFile4(store.filePath, "utf8");
       board = parseBoard(source);
       title = parseBoardTitle(source);
     }
@@ -1031,9 +1163,9 @@ async function describeProject(entry) {
 }
 async function projectTitle(entry) {
   try {
-    const info = await stat3(join3(entry.directory, BOARD_FILE_NAME));
+    const info = await stat4(join3(entry.directory, BOARD_FILE_NAME));
     if (info.size <= MAX_PARSE_BYTES) {
-      const title = parseBoardTitle(await readFile3(join3(entry.directory, BOARD_FILE_NAME), "utf8"));
+      const title = parseBoardTitle(await readFile4(join3(entry.directory, BOARD_FILE_NAME), "utf8"));
       if (title)
         return title;
     }
@@ -1051,7 +1183,7 @@ function uniqueId(base, entries) {
   }
 }
 function pathKey(path) {
-  const normalized = resolve3(path);
+  const normalized = resolve4(path);
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 async function writeFileAtomic(file, body) {
@@ -1162,6 +1294,10 @@ class TaskBoardService {
       columns: groupColumns(board.tasks)
     };
   }
+  async readProjectImage(project, path) {
+    const resolved = await this.resolve(project);
+    return readProjectImageFile(resolved.directory, path);
+  }
   async getAllTasksBoard() {
     const projects = await this.listProjects();
     const columns = TASK_STATUSES.map((status) => ({
@@ -1268,7 +1404,7 @@ class TaskBoardService {
   async#projectInfo(resolved, board) {
     let updatedAt = null;
     try {
-      updatedAt = (await stat4(resolved.store.filePath)).mtime.toISOString();
+      updatedAt = (await stat5(resolved.store.filePath)).mtime.toISOString();
     } catch {
       updatedAt = null;
     }
@@ -1929,8 +2065,8 @@ for (let index = 0;index < argv.length; index += 1) {
       index += 1;
   }
 }
-var service = projectsFile ? new TaskBoardService({ projectsFile: resolve4(projectsFile), defaultProject }) : new TaskBoardService({
-  projects: [{ directory: resolve4(directory ?? process.cwd()) }],
+var service = projectsFile ? new TaskBoardService({ projectsFile: resolve5(projectsFile), defaultProject }) : new TaskBoardService({
+  projects: [{ directory: resolve5(directory ?? process.cwd()) }],
   defaultProject
 });
 await runMcpServer({ service });

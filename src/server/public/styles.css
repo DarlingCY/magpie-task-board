@@ -1384,6 +1384,28 @@ select {
   background: var(--card-2);
 }
 
+.markdown-image {
+  display: block;
+  align-self: flex-start;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  margin: 2px 0;
+  border-radius: 8px;
+  background: var(--card-2);
+}
+
+.markdown-image-fallback {
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
 .markdown-svg-fallback {
   display: flex;
   flex-direction: column;

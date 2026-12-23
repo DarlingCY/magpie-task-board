@@ -372,6 +372,13 @@ Comments are list items under `#### Comments`, with an ISO timestamp in bold
 after the dash. The board UI and MCP server write this canonical form; files
 you edit by hand are parsed leniently and normalized on the next write.
 
+Descriptions and comments also render `![alt](src)` images in preview.
+`https://` and `http://` sources load directly from that host, and a relative
+source such as `![alt](images/shot.png)` reads a file below the task's project
+folder through the authenticated board API. PNG, JPEG, GIF, WebP and SVG are
+served with their sniffed type; absolute paths, `..` escapes, symlinks leaving
+the project and non-image files are rejected.
+
 ## HTTP API
 
 The UI is served by the same Node process and uses this JSON API:
@@ -382,6 +389,7 @@ The UI is served by the same Node process and uses this JSON API:
 | `POST` | `/api/projects/add` | `{ directory, name? }` register a folder |
 | `POST` | `/api/projects/remove` | `{ project }` unregister a folder (keeps `TaskBoard.md`) |
 | `GET` | `/api/board?project=<id>` | Board grouped into columns (`all=1` merges every project) |
+| `GET` | `/api/projects/image?project=<id>&path=<relative>` | Project image bytes (PNG/JPEG/GIF/WebP/SVG), token-protected |
 | `POST` | `/api/tasks?project=<id>` | Create a task |
 | `PATCH` | `/api/tasks/:taskId?project=<id>` | Update a task |
 | `DELETE` | `/api/tasks/:taskId?project=<id>` | Delete a task |
