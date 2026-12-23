@@ -6,6 +6,7 @@ import {
   oneLine,
   stripWrapping,
 } from "./ids.ts";
+import { isDateTaskId } from "./numbering.ts";
 import {
   STATUS_LABELS,
   TASK_STATUSES,
@@ -201,29 +202,38 @@ export function parseBoard(source: string, options: ParseOptions = {}): Board {
   };
 }
 
-const TASK_ID = /^TASK-(\d+)$/;
+const LEGACY_TASK_ID = /^TASK-(\d+)$/;
 
 function materializeTasks(
   rawTasks: Array<{ raw: RawTask; status: TaskStatus }>,
   now: string,
 ): Task[] {
-  const used = new Set<number>();
+  const usedNumbers = new Set<number>();
+  const usedDateIds = new Set<string>();
   const ids = new Array<string>(rawTasks.length);
   const pending: number[] = [];
   rawTasks.forEach(({ raw }, index) => {
-    const match = TASK_ID.exec(raw.meta.get("id")?.trim() ?? "");
-    const number = match ? Number(match[1]) : NaN;
-    if (!match || !Number.isSafeInteger(number) || number < 1 || used.has(number)) {
-      pending.push(index);
+    const value = raw.meta.get("id")?.trim() ?? "";
+    const legacy = LEGACY_TASK_ID.exec(value);
+    const number = legacy ? Number(legacy[1]) : NaN;
+    if (legacy && Number.isSafeInteger(number) && number >= 1 && !usedNumbers.has(number)) {
+      usedNumbers.add(number);
+      ids[index] = `TASK-${number}`;
       return;
     }
-    used.add(number);
-    ids[index] = `TASK-${number}`;
+    // A generated date id is already unique and authoritative: never rewrite
+    // it to TASK-n, so new and legacy ids coexist on one board.
+    if (isDateTaskId(value) && !usedDateIds.has(value)) {
+      usedDateIds.add(value);
+      ids[index] = value;
+      return;
+    }
+    pending.push(index);
   });
   let next = 1;
   for (const index of pending) {
-    while (used.has(next)) next += 1;
-    used.add(next);
+    while (usedNumbers.has(next)) next += 1;
+    usedNumbers.add(next);
     ids[index] = `TASK-${next}`;
   }
   return rawTasks.map(({ raw, status }, index) =>

@@ -35,6 +35,7 @@ export default {
           hostname: "127.0.0.1",
           projectsFile: join(dataDir, "projects.json"),
           workspaceFile: join(dataDir, "workspace.json"),
+          numberingFile: join(dataDir, "numbering.json"),
           version: VERSION,
           token: randomUUID(),
         });

@@ -32,6 +32,8 @@ export interface BoardServerOptions {
   projects?: ProjectSeed[];
   /** JSON registry that persists the registered project folders. */
   projectsFile?: string;
+  /** Shared task-numbering state; defaults to the user's config file. */
+  numberingFile?: string;
   /** Legacy workspace file, migrated once into projectsFile and then removed. */
   workspaceFile?: string;
   port?: number;
@@ -68,6 +70,7 @@ export async function startBoardServer(
     projectsFile: options.projectsFile,
     projects: options.projects,
     defaultProject: options.defaultProject,
+    numberingFile: options.numberingFile,
   });
 
   await service.migrateLegacyBoards();
@@ -486,9 +489,11 @@ function errorResponse(error: unknown): Response {
           ? 409
           : error.code === "locked"
             ? 423
-            : error.code === "io"
-              ? 500
-              : 400;
+            : error.code === "exhausted"
+              ? 429
+              : error.code === "io"
+                ? 500
+                : 400;
     return json({ error: error.message, code: error.code }, status);
   }
   console.error("[taskboard] API request failed", error);

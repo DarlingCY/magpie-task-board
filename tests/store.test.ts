@@ -8,10 +8,13 @@ import { cleanup, tempDir } from "./helpers.ts";
 const NOW = "2026-12-08T12:00:00.000Z";
 const dirs: string[] = [];
 
-async function makeStore() {
+async function makeStore(numberingFile?: string) {
   const dir = await tempDir();
   dirs.push(dir);
-  return new BoardStore(dir, { now: () => NOW });
+  return new BoardStore(dir, {
+    now: () => NOW,
+    numberingFile: numberingFile ?? join(dir, "numbering.json"),
+  });
 }
 
 afterEach(async () => {
@@ -39,9 +42,9 @@ describe("BoardStore", () => {
     const second = await store.createTask({ title: "Second" });
     const third = await store.createTask({ title: "Third" });
     expect([first.id, second.id, third.id]).toEqual([
-      "TASK-1",
-      "TASK-2",
-      "TASK-3",
+      "202612080001",
+      "202612080002",
+      "202612080003",
     ]);
 
     await store.updateTask(second.id, {
@@ -153,11 +156,16 @@ Explain the API.
     expect(await readFile(store.filePath, "utf8")).toBe(before);
   });
 
-  test("numbers each board from TASK-1 and migrates legacy ids", async () => {
+  test("issues ids from one shared sequence and migrates legacy ids", async () => {
     const store = await makeStore();
-    expect((await store.createTask({ title: "First" })).id).toBe("TASK-1");
-    const other = await makeStore();
-    expect((await other.createTask({ title: "Other" })).id).toBe("TASK-1");
+    const numberingFile = join(store.directory, "numbering.json");
+    expect((await store.createTask({ title: "First" })).id).toBe(
+      "202612080001",
+    );
+    const other = await makeStore(numberingFile);
+    expect((await other.createTask({ title: "Other" })).id).toBe(
+      "202612080002",
+    );
 
     await writeFile(
       store.filePath,
@@ -215,7 +223,10 @@ Explain the API.
     expect(board.title).toBe("Hand Made");
     expect(board.intro).toBe("Keep this note.");
     expect(board.tasks.map((task) => task.title)).toEqual(["Existing", "Added"]);
-    expect(board.tasks.map((task) => task.id)).toEqual(["TASK-1", "TASK-2"]);
+    expect(board.tasks.map((task) => task.id)).toEqual([
+      "TASK-1",
+      "202612080001",
+    ]);
     expect(board.tasks[0]!.description).toBe("Body text.");
   });
 

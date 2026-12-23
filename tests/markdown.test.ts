@@ -179,6 +179,38 @@ More text.
     expect(board.tasks[0]!.comments[1]!.createdAt).toBe("2026-12-01T10:00:00.000Z");
   });
 
+  test("keeps date ids untouched beside legacy TASK ids", () => {
+    const source = `## To Do
+
+### New
+- id: \`202612230001\`
+
+### Legacy
+- id: \`TASK-1\`
+
+### Damaged date
+- id: \`202613990001\`
+
+### Missing
+No id line.
+`;
+    const board = parseBoard(source, { now: NOW });
+    expect(board.tasks.map((task) => task.id)).toEqual([
+      "202612230001",
+      "TASK-1",
+      "TASK-2",
+      "TASK-3",
+    ]);
+
+    const rendered = serializeBoard(board);
+    expect(rendered).toContain("- id: \`202612230001\`");
+    expect(rendered).toContain("- id: \`TASK-1\`");
+    expect(parseBoard(rendered, { now: NOW })).toEqual(board);
+    expect(parseBoard(rendered, { now: NOW }).tasks[0]!.id).toBe(
+      "202612230001",
+    );
+  });
+
   test("creates and renders an empty board with all three columns", () => {
     const rendered = serializeBoard(createEmptyBoard("Empty"));
     expect(rendered).toBe(

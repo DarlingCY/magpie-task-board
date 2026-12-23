@@ -25,6 +25,8 @@ as a single in-memory project.
 Environment:
   TASKBOARD_PROJECTS_FILE   Registry file used when --projects-file is absent
   TASKBOARD_PROJECT         Default project id when a call omits one
+  TASKBOARD_NUMBERING_FILE  Task-id counter shared by every project of this user
+                            (default: ~/.config/magpie/magpie-task-board/numbering.json)
 `;
 
 interface ParsedArgs {

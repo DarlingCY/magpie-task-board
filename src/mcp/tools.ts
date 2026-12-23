@@ -28,7 +28,11 @@ const PROJECT_SCHEMA = {
     "Project id from list_projects, its name, or its registered folder path. Defaults to the server's project.",
 };
 
-const TASK_ID_SCHEMA = { type: "string", description: "Task id, e.g. TASK-1." };
+const TASK_ID_SCHEMA = {
+  type: "string",
+  description:
+    "Task id from the board, e.g. 202612230001; older boards use TASK-1.",
+};
 
 const CONFIRM_GATE_NOTE =
   "`confirm` is a gate for a human decision, never a done state: while a task waits there you can still read it with get_board, add comments with add_comment and edit its fields with update_task; it leaves confirm only through confirm_task with userConfirmed: true, which moves it back to todo — start_task then enters the work.";
