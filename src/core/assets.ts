@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import type { Stats } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { sniffImage } from "./images.ts";
 import { isRecord } from "./json.ts";
 import { BOARD_LOCK_NAME, withLock } from "./lock.ts";
@@ -20,6 +20,8 @@ import { BoardError } from "./types.ts";
 export const CLIPBOARD_ASSET_DIR = ".taskboard/assets";
 /** Generation record reused by later cleanup passes. */
 export const CLIPBOARD_ASSET_MANIFEST = `${CLIPBOARD_ASSET_DIR}/manifest.json`;
+/** Last failed cleanup pass, kept until a pass finishes without failures. */
+export const CLIPBOARD_ASSET_CLEANUP_LOG = ".taskboard/asset-cleanup.log";
 /** Draft-only reference prefix; never written to TaskBoard.md. */
 export const PENDING_ASSET_PREFIX = `${CLIPBOARD_ASSET_DIR}/pending-`;
 
@@ -66,6 +68,20 @@ export interface ClipboardAssetRecord extends SavedClipboardAsset {
 export interface SaveClipboardAssetsOptions {
   surface: ClipboardAssetSurface;
   now?: () => string;
+}
+
+export interface ClipboardAssetCleanupResult {
+  /** Managed screenshots deleted by this pass. */
+  removed: string[];
+  /** Records dropped because their file vanished or was replaced by hand. */
+  forgotten: string[];
+  /** Problems that kept a record or a file in place; retried on the next pass. */
+  failures: string[];
+}
+
+export interface ClipboardAssetCleanupOptions {
+  /** Test seam: replaces the unlink call so a failed delete can be exercised. */
+  removeFile?: (path: string) => Promise<void>;
 }
 
 export function isClipboardAssetSurface(
@@ -430,6 +446,268 @@ async function lstatOrNull(path: string): Promise<Stats | null> {
 
 function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+}
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+const CASE_INSENSITIVE_FILES =
+  process.platform === "win32" || process.platform === "darwin";
+const LINK_DESTINATION = /\]\(\s*(<[^>\n]+>|[^)\s]+)/g;
+const IMAGE_SOURCE = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+
+/**
+ * Deletes managed screenshots that one persisted board no longer references.
+ * The caller must hold the project's board lock so the reference check and the
+ * unlink see one board snapshot; cleanup never throws, so a failed pass cannot
+ * make an already-saved business operation fail. Failures are written to
+ * {@link CLIPBOARD_ASSET_CLEANUP_LOG} and retried by the next pass.
+ */
+export async function cleanupClipboardAssets(
+  directory: string,
+  boardText: string,
+  options: ClipboardAssetCleanupOptions = {},
+): Promise<ClipboardAssetCleanupResult> {
+  const result: ClipboardAssetCleanupResult = {
+    removed: [],
+    forgotten: [],
+    failures: [],
+  };
+  try {
+    await sweepClipboardAssets(directory, boardText, result, options);
+  } catch (error) {
+    result.failures.push(`截图清理中断：${errorMessage(error)}`);
+  }
+  await writeCleanupReport(directory, result.failures).catch(() => {});
+  return result;
+}
+
+async function sweepClipboardAssets(
+  directory: string,
+  boardText: string,
+  result: ClipboardAssetCleanupResult,
+  options: ClipboardAssetCleanupOptions,
+): Promise<void> {
+  let root: string;
+  try {
+    root = await realpath(directory);
+  } catch {
+    result.failures.push("项目目录不存在，跳过截图清理");
+    return;
+  }
+
+  const taskboardDir = join(root, ".taskboard");
+  const assetsDir = join(taskboardDir, "assets");
+  for (const path of [taskboardDir, assetsDir]) {
+    const info = await lstatOrNull(path);
+    if (info?.isSymbolicLink()) {
+      result.failures.push(`${path} 是符号链接，跳过截图清理`);
+      return;
+    }
+  }
+
+  let realAssets: string;
+  try {
+    realAssets = await realpath(assetsDir);
+  } catch (error) {
+    if (isMissing(error)) return;
+    result.failures.push(`无法读取附件目录：${errorMessage(error)}`);
+    return;
+  }
+  const inside = relative(root, realAssets);
+  if (!inside || isAbsolute(inside) || inside.split(/[\\/]/).includes("..")) {
+    result.failures.push("附件目录超出项目目录，跳过截图清理");
+    return;
+  }
+
+  const manifestPath = join(assetsDir, MANIFEST_FILE);
+  const entries = await readManifest(manifestPath);
+  if (entries.length === 0) return;
+
+  const referenced = await referencedAssetFiles(root, boardText);
+  const haystack = foldCase(boardText);
+  const kept: ClipboardAssetRecord[] = [];
+
+  for (const entry of entries) {
+    const absolute = join(root, entry.path);
+    const info = await lstatOrNull(absolute);
+    if (!info) {
+      // The file is already gone: forget the record instead of failing here.
+      result.forgotten.push(entry.path);
+      continue;
+    }
+    if (info.isSymbolicLink() || !info.isFile()) {
+      // Never follow or remove a link or a directory a user put in place.
+      kept.push(entry);
+      continue;
+    }
+
+    let real: string;
+    try {
+      real = await realpath(absolute);
+    } catch (error) {
+      kept.push(entry);
+      result.failures.push(`${entry.path}：无法读取（${errorMessage(error)}）`);
+      continue;
+    }
+    const contained = relative(realAssets, real);
+    if (!contained || isAbsolute(contained) || contained.split(/[\\/]/).includes("..")) {
+      kept.push(entry);
+      result.failures.push(`${entry.path}：附件路径超出附件目录，跳过`);
+      continue;
+    }
+
+    if (
+      referenced.has(foldCase(real)) ||
+      haystack.includes(foldCase(basename(entry.path)))
+    ) {
+      kept.push(entry);
+      continue;
+    }
+
+    if (!SHA256_HEX.test(entry.sha256) || !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0) {
+      // Ownership cannot be proven from this record, so leave the file alone.
+      kept.push(entry);
+      result.failures.push(`${entry.path}：附件记录缺少可校验的摘要，跳过`);
+      continue;
+    }
+
+    let unchanged = info.size === entry.bytes;
+    if (unchanged) {
+      try {
+        unchanged = (await fileSha256(real)) === entry.sha256;
+      } catch (error) {
+        kept.push(entry);
+        result.failures.push(`${entry.path}：无法读取（${errorMessage(error)}）`);
+        continue;
+      }
+    }
+    if (!unchanged) {
+      // A manual replacement is not the recorded screenshot: keep it and
+      // forget the stale record, exactly as a later save does.
+      result.forgotten.push(entry.path);
+      continue;
+    }
+
+    try {
+      await (options.removeFile ?? rm)(absolute);
+      result.removed.push(entry.path);
+    } catch (error) {
+      kept.push(entry);
+      result.failures.push(`${entry.path}：无法删除（${errorMessage(error)}）`);
+    }
+  }
+
+  if (result.removed.length === 0 && result.forgotten.length === 0) return;
+  try {
+    await writeManifest(manifestPath, kept);
+  } catch (error) {
+    result.failures.push(`无法更新附件记录：${errorMessage(error)}`);
+  }
+}
+
+/**
+ * Absolute real paths of image targets the board still points at. Every
+ * spelling the page and Markdown accept is decoded, so `./`, backslashes,
+ * percent-encoding, angle brackets and a differently-cased path on a
+ * case-insensitive file system all protect the screenshot.
+ */
+async function referencedAssetFiles(
+  root: string,
+  boardText: string,
+): Promise<Set<string>> {
+  const found = new Set<string>();
+  const candidates: string[] = [];
+  for (const match of boardText.matchAll(LINK_DESTINATION)) {
+    candidates.push(match[1] ?? "");
+  }
+  for (const match of boardText.matchAll(IMAGE_SOURCE)) {
+    candidates.push(match[1] ?? match[2] ?? match[3] ?? "");
+  }
+  for (const raw of candidates) {
+    const relativePath = boardRelativePath(raw);
+    if (!relativePath) continue;
+    try {
+      found.add(foldCase(await realpath(resolve(root, relativePath))));
+    } catch {
+      // A reference to a missing file cannot protect anything.
+    }
+  }
+  return found;
+}
+
+/** Decodes one Markdown/HTML image target into a project-relative path. */
+function boardRelativePath(raw: string): string | null {
+  let value = raw.trim();
+  if (value.startsWith("<") && value.endsWith(">")) {
+    value = value.slice(1, -1).trim();
+  }
+  const suffix = value.search(/[?#]/);
+  if (suffix >= 0) value = value.slice(0, suffix);
+  if (!value) return null;
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(decoded)) return null;
+  decoded = decoded.replace(/\\/g, "/");
+  if (
+    decoded.startsWith("/") ||
+    /^[a-z]:/i.test(decoded) ||
+    /^[a-z][a-z0-9+.-]*:/i.test(decoded)
+  ) {
+    return null;
+  }
+
+  const segments: string[] = [];
+  for (const segment of decoded.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") return null;
+    segments.push(segment);
+  }
+  return segments.length > 0 ? segments.join("/") : null;
+}
+
+function foldCase(value: string): string {
+  return CASE_INSENSITIVE_FILES ? value.toLowerCase() : value;
+}
+
+/**
+ * Keeps the last cleanup problem next to the board. A pass that finishes
+ * without failures removes it again, so a stale report never hides a fix.
+ */
+async function writeCleanupReport(
+  directory: string,
+  failures: readonly string[],
+): Promise<void> {
+  let root: string;
+  try {
+    root = await realpath(directory);
+  } catch {
+    root = resolve(directory);
+  }
+  const taskboardDir = join(root, ".taskboard");
+  const info = await lstatOrNull(taskboardDir);
+  if (info?.isSymbolicLink()) return;
+  const logPath = join(taskboardDir, "asset-cleanup.log");
+  if (failures.length === 0) {
+    await rm(logPath, { force: true });
+    return;
+  }
+  const content = `${new Date().toISOString()} 截图清理未完成\n${failures
+    .map((line) => `- ${line}`)
+    .join("\n")}\n`;
+  const temp = `${logPath}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(36)
+    .slice(2)}.tmp`;
+  try {
+    await writeFile(temp, content, "utf8");
+    await rename(temp, logPath);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 function errorMessage(error: unknown): string {

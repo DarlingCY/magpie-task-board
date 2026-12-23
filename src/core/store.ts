@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { assertNoPendingAssetRefs } from "./assets.ts";
+import { assertNoPendingAssetRefs, cleanupClipboardAssets } from "./assets.ts";
 import { BOARD_LOCK_NAME, withLock } from "./lock.ts";
 import { TaskNumberSequence } from "./numbering.ts";
 import {
@@ -159,17 +159,20 @@ export class BoardStore {
       throw new BoardError("invalid", `Unknown priority: ${String(patch.priority)}`);
     }
 
-    return this.#transaction((board) => {
-      const task = findTask(board, taskId);
-      if (patch.title !== undefined) task.title = oneLine(patch.title);
-      if (patch.description !== undefined) {
-        task.description = normalizeBody(patch.description);
-      }
-      if (patch.status !== undefined) task.status = patch.status;
-      if (patch.priority !== undefined) task.priority = patch.priority;
-      task.updatedAt = this.#now();
-      return task;
-    }, false);
+    return this.#transaction(
+      (board) => {
+        const task = findTask(board, taskId);
+        if (patch.title !== undefined) task.title = oneLine(patch.title);
+        if (patch.description !== undefined) {
+          task.description = normalizeBody(patch.description);
+        }
+        if (patch.status !== undefined) task.status = patch.status;
+        if (patch.priority !== undefined) task.priority = patch.priority;
+        task.updatedAt = this.#now();
+        return task;
+      },
+      { createIfMissing: false, sweepAssets: patch.description !== undefined },
+    );
   }
 
   async moveTask(
@@ -203,15 +206,18 @@ export class BoardStore {
 
       task.updatedAt = this.#now();
       return task;
-    }, false);
+    }, { createIfMissing: false });
   }
 
   async deleteTask(taskId: string): Promise<Task> {
-    return this.#transaction((board) => {
-      const task = findTask(board, taskId);
-      board.tasks.splice(board.tasks.indexOf(task), 1);
-      return task;
-    }, false);
+    return this.#transaction(
+      (board) => {
+        const task = findTask(board, taskId);
+        board.tasks.splice(board.tasks.indexOf(task), 1);
+        return task;
+      },
+      { createIfMissing: false, sweepAssets: true },
+    );
   }
 
   /** Reads one task by id; throws not_found when the board or task is missing. */
@@ -237,31 +243,34 @@ export class BoardStore {
       task.comments.push(comment);
       task.updatedAt = now;
       return comment;
-    }, false);
+    }, { createIfMissing: false });
   }
 
   async deleteComment(taskId: string, commentId: string): Promise<Comment> {
-    return this.#transaction((board) => {
-      const task = findTask(board, taskId);
-      const index = task.comments.findIndex((item) => item.id === commentId);
-      const comment = task.comments[index];
-      if (!comment) {
-        throw new BoardError("not_found", `Comment ${commentId} not found on ${taskId}.`);
-      }
-      task.comments.splice(index, 1);
-      task.updatedAt = this.#now();
-      return comment;
-    }, false);
+    return this.#transaction(
+      (board) => {
+        const task = findTask(board, taskId);
+        const index = task.comments.findIndex((item) => item.id === commentId);
+        const comment = task.comments[index];
+        if (!comment) {
+          throw new BoardError("not_found", `Comment ${commentId} not found on ${taskId}.`);
+        }
+        task.comments.splice(index, 1);
+        task.updatedAt = this.#now();
+        return comment;
+      },
+      { createIfMissing: false, sweepAssets: true },
+    );
   }
 
   async #transaction<T>(
     mutate: (board: Board) => T | Promise<T>,
-    createIfMissing = true,
+    options: { createIfMissing?: boolean; sweepAssets?: boolean } = {},
   ): Promise<T> {
     await mkdir(this.directory, { recursive: true });
     return this.#withLock(async () => {
       const text = await this.#readRaw();
-      if (text === null && !createIfMissing) {
+      if (text === null && options.createIfMissing === false) {
         throw new BoardError(
           "not_found",
           `No ${BOARD_FILE_NAME} in ${this.directory}.`,
@@ -274,8 +283,27 @@ export class BoardStore {
       const result = await mutate(board);
       const next = serializeBoard(board);
       if (next !== text) await this.#writeAtomic(next);
+      if (options.sweepAssets && text !== null) {
+        // The board is persisted; re-read it so the cleanup pass judges the
+        // stored references, and keep it inside the same lock so no write can
+        // add a reference between the check and the unlink.
+        await this.#sweepClipboardAssets();
+      }
       return result;
     });
+  }
+
+  async #sweepClipboardAssets(): Promise<void> {
+    let boardText: string | null;
+    try {
+      boardText = await this.#readRaw();
+    } catch {
+      // A failed read is retried by the next reference-removing write; never
+      // let cleanup turn a saved operation into an error.
+      return;
+    }
+    if (boardText === null) return;
+    await cleanupClipboardAssets(this.directory, boardText);
   }
 
   async #withLock<T>(run: () => Promise<T>): Promise<T> {

@@ -5,6 +5,10 @@ import { createMcpHandler } from "../src/mcp/server.ts";
 import { LATEST_PROTOCOL_VERSION } from "../src/mcp/protocol.ts";
 import type { RpcResponse } from "../src/mcp/protocol.ts";
 import { TaskBoardService } from "../src/core/service.ts";
+import {
+  readClipboardAssetManifest,
+  saveClipboardAssets,
+} from "../src/core/assets.ts";
 import type { BoardView, Comment, ProjectInfo, Task } from "../src/core/types.ts";
 import { cleanup, tempDir } from "./helpers.ts";
 
@@ -492,6 +496,69 @@ describe("MCP task workflow", () => {
     expect(deleted.isError).toBe(false);
     const view = (await callTool(handler, "get_board")).data as BoardView;
     expect(view.columns.flatMap((column) => column.tasks)).toHaveLength(0);
+  });
+
+  test("removes managed screenshots when MCP drops their last reference", async () => {
+    const { handler, root } = await makeHandler();
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const [asset] = await saveClipboardAssets(root, [{ bytes: png }], {
+      surface: "description",
+    });
+    const task = await created(handler, "Shot");
+    const added = await callTool(handler, "update_task", {
+      taskId: task.id,
+      description: `![shot](${asset!.path})`,
+    });
+    expect(added.isError).toBe(false);
+    expect(await Bun.file(join(root, asset!.path)).exists()).toBe(true);
+
+    const removed = await callTool(handler, "update_task", {
+      taskId: task.id,
+      description: "shot removed",
+    });
+    expect(removed.isError).toBe(false);
+    expect(await Bun.file(join(root, asset!.path)).exists()).toBe(false);
+    expect(await readClipboardAssetManifest(root)).toEqual([]);
+
+    const [second] = await saveClipboardAssets(root, [{ bytes: png }], {
+      surface: "comment",
+    });
+    const todo = await created(handler, "Shot 2");
+    expect(
+      (
+        await callTool(handler, "update_task", {
+          taskId: todo.id,
+          description: `![shot](${second!.path})`,
+        })
+      ).isError,
+    ).toBe(false);
+    expect(
+      (await callTool(handler, "start_task", { taskId: todo.id })).isError,
+    ).toBe(false);
+    const done = await callTool(handler, "complete_task", { taskId: todo.id });
+    expect(done.isError).toBe(false);
+    expect(await Bun.file(join(root, second!.path)).exists()).toBe(false);
+    expect(await readClipboardAssetManifest(root)).toEqual([]);
+
+    const [third] = await saveClipboardAssets(root, [{ bytes: png }], {
+      surface: "description",
+    });
+    const doomed = await created(handler, "Shot 3");
+    expect(
+      (
+        await callTool(handler, "update_task", {
+          taskId: doomed.id,
+          description: `![shot](${third!.path})`,
+        })
+      ).isError,
+    ).toBe(false);
+    const deleted = await callTool(handler, "delete_task", { taskId: doomed.id });
+    expect(deleted.isError).toBe(false);
+    expect(await Bun.file(join(root, third!.path)).exists()).toBe(false);
+    expect(await readClipboardAssetManifest(root)).toEqual([]);
   });
 });
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/mcp/bin.ts
-import { resolve as resolve5 } from "node:path";
+import { resolve as resolve6 } from "node:path";
 
 // src/core/service.ts
 import { stat as stat5 } from "node:fs/promises";
@@ -18,7 +18,7 @@ import {
   rm as rm2,
   writeFile
 } from "node:fs/promises";
-import { isAbsolute as isAbsolute2, join, relative as relative2 } from "node:path";
+import { basename, isAbsolute as isAbsolute2, join, relative as relative2, resolve as resolve2 } from "node:path";
 
 // src/core/images.ts
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -525,6 +525,209 @@ async function lstatOrNull(path) {
 function isMissing(error) {
   return error?.code === "ENOENT";
 }
+var SHA256_HEX = /^[0-9a-f]{64}$/;
+var CASE_INSENSITIVE_FILES = process.platform === "win32" || process.platform === "darwin";
+var LINK_DESTINATION = /\]\(\s*(<[^>\n]+>|[^)\s]+)/g;
+var IMAGE_SOURCE = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+async function cleanupClipboardAssets(directory, boardText, options = {}) {
+  const result = {
+    removed: [],
+    forgotten: [],
+    failures: []
+  };
+  try {
+    await sweepClipboardAssets(directory, boardText, result, options);
+  } catch (error) {
+    result.failures.push(`截图清理中断：${errorMessage(error)}`);
+  }
+  await writeCleanupReport(directory, result.failures).catch(() => {});
+  return result;
+}
+async function sweepClipboardAssets(directory, boardText, result, options) {
+  let root;
+  try {
+    root = await realpath2(directory);
+  } catch {
+    result.failures.push("项目目录不存在，跳过截图清理");
+    return;
+  }
+  const taskboardDir = join(root, ".taskboard");
+  const assetsDir = join(taskboardDir, "assets");
+  for (const path of [taskboardDir, assetsDir]) {
+    const info = await lstatOrNull(path);
+    if (info?.isSymbolicLink()) {
+      result.failures.push(`${path} 是符号链接，跳过截图清理`);
+      return;
+    }
+  }
+  let realAssets;
+  try {
+    realAssets = await realpath2(assetsDir);
+  } catch (error) {
+    if (isMissing(error))
+      return;
+    result.failures.push(`无法读取附件目录：${errorMessage(error)}`);
+    return;
+  }
+  const inside = relative2(root, realAssets);
+  if (!inside || isAbsolute2(inside) || inside.split(/[\\/]/).includes("..")) {
+    result.failures.push("附件目录超出项目目录，跳过截图清理");
+    return;
+  }
+  const manifestPath = join(assetsDir, MANIFEST_FILE);
+  const entries = await readManifest(manifestPath);
+  if (entries.length === 0)
+    return;
+  const referenced = await referencedAssetFiles(root, boardText);
+  const haystack = foldCase(boardText);
+  const kept = [];
+  for (const entry of entries) {
+    const absolute = join(root, entry.path);
+    const info = await lstatOrNull(absolute);
+    if (!info) {
+      result.forgotten.push(entry.path);
+      continue;
+    }
+    if (info.isSymbolicLink() || !info.isFile()) {
+      kept.push(entry);
+      continue;
+    }
+    let real;
+    try {
+      real = await realpath2(absolute);
+    } catch (error) {
+      kept.push(entry);
+      result.failures.push(`${entry.path}：无法读取（${errorMessage(error)}）`);
+      continue;
+    }
+    const contained = relative2(realAssets, real);
+    if (!contained || isAbsolute2(contained) || contained.split(/[\\/]/).includes("..")) {
+      kept.push(entry);
+      result.failures.push(`${entry.path}：附件路径超出附件目录，跳过`);
+      continue;
+    }
+    if (referenced.has(foldCase(real)) || haystack.includes(foldCase(basename(entry.path)))) {
+      kept.push(entry);
+      continue;
+    }
+    if (!SHA256_HEX.test(entry.sha256) || !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0) {
+      kept.push(entry);
+      result.failures.push(`${entry.path}：附件记录缺少可校验的摘要，跳过`);
+      continue;
+    }
+    let unchanged = info.size === entry.bytes;
+    if (unchanged) {
+      try {
+        unchanged = await fileSha256(real) === entry.sha256;
+      } catch (error) {
+        kept.push(entry);
+        result.failures.push(`${entry.path}：无法读取（${errorMessage(error)}）`);
+        continue;
+      }
+    }
+    if (!unchanged) {
+      result.forgotten.push(entry.path);
+      continue;
+    }
+    try {
+      await (options.removeFile ?? rm2)(absolute);
+      result.removed.push(entry.path);
+    } catch (error) {
+      kept.push(entry);
+      result.failures.push(`${entry.path}：无法删除（${errorMessage(error)}）`);
+    }
+  }
+  if (result.removed.length === 0 && result.forgotten.length === 0)
+    return;
+  try {
+    await writeManifest(manifestPath, kept);
+  } catch (error) {
+    result.failures.push(`无法更新附件记录：${errorMessage(error)}`);
+  }
+}
+async function referencedAssetFiles(root, boardText) {
+  const found = new Set;
+  const candidates = [];
+  for (const match of boardText.matchAll(LINK_DESTINATION)) {
+    candidates.push(match[1] ?? "");
+  }
+  for (const match of boardText.matchAll(IMAGE_SOURCE)) {
+    candidates.push(match[1] ?? match[2] ?? match[3] ?? "");
+  }
+  for (const raw of candidates) {
+    const relativePath = boardRelativePath(raw);
+    if (!relativePath)
+      continue;
+    try {
+      found.add(foldCase(await realpath2(resolve2(root, relativePath))));
+    } catch {}
+  }
+  return found;
+}
+function boardRelativePath(raw) {
+  let value = raw.trim();
+  if (value.startsWith("<") && value.endsWith(">")) {
+    value = value.slice(1, -1).trim();
+  }
+  const suffix = value.search(/[?#]/);
+  if (suffix >= 0)
+    value = value.slice(0, suffix);
+  if (!value)
+    return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(decoded))
+    return null;
+  decoded = decoded.replace(/\\/g, "/");
+  if (decoded.startsWith("/") || /^[a-z]:/i.test(decoded) || /^[a-z][a-z0-9+.-]*:/i.test(decoded)) {
+    return null;
+  }
+  const segments = [];
+  for (const segment of decoded.split("/")) {
+    if (!segment || segment === ".")
+      continue;
+    if (segment === "..")
+      return null;
+    segments.push(segment);
+  }
+  return segments.length > 0 ? segments.join("/") : null;
+}
+function foldCase(value) {
+  return CASE_INSENSITIVE_FILES ? value.toLowerCase() : value;
+}
+async function writeCleanupReport(directory, failures) {
+  let root;
+  try {
+    root = await realpath2(directory);
+  } catch {
+    root = resolve2(directory);
+  }
+  const taskboardDir = join(root, ".taskboard");
+  const info = await lstatOrNull(taskboardDir);
+  if (info?.isSymbolicLink())
+    return;
+  const logPath = join(taskboardDir, "asset-cleanup.log");
+  if (failures.length === 0) {
+    await rm2(logPath, { force: true });
+    return;
+  }
+  const content = `${new Date().toISOString()} 截图清理未完成
+${failures.map((line) => `- ${line}`).join(`
+`)}
+`;
+  const temp = `${logPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    await writeFile(temp, content, "utf8");
+    await rename(temp, logPath);
+  } catch (error) {
+    await rm2(temp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -532,12 +735,12 @@ function errorMessage(error) {
 // src/core/store.ts
 import { setTimeout as sleep3 } from "node:timers/promises";
 import { mkdir as mkdir4, readFile as readFile4, rename as rename3, rm as rm4, stat as stat3, writeFile as writeFile3 } from "node:fs/promises";
-import { basename, join as join3, resolve as resolve3 } from "node:path";
+import { basename as basename2, join as join3, resolve as resolve4 } from "node:path";
 
 // src/core/numbering.ts
 import { mkdir as mkdir3, readFile as readFile3, rename as rename2, rm as rm3, writeFile as writeFile2 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join as join2, resolve as resolve2 } from "node:path";
+import { dirname, join as join2, resolve as resolve3 } from "node:path";
 import { setTimeout as sleep2 } from "node:timers/promises";
 var BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
 var MAX_DAILY_SERIAL = 9999;
@@ -547,7 +750,7 @@ var NUMBERING_FILE_ENV = "TASKBOARD_NUMBERING_FILE";
 function defaultNumberingFile() {
   const configured = process.env[NUMBERING_FILE_ENV]?.trim();
   if (configured)
-    return resolve2(configured);
+    return resolve3(configured);
   return join2(homedir(), ".config", "magpie", "magpie-task-board", NUMBERING_FILE_NAME);
 }
 function beijingDate(now) {
@@ -581,7 +784,7 @@ class TaskNumberSequence {
   #now;
   #lockTimeoutMs;
   constructor(options) {
-    this.file = resolve2(options.file ?? defaultNumberingFile());
+    this.file = resolve3(options.file ?? defaultNumberingFile());
     this.#now = options.now;
     this.#lockTimeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
   }
@@ -1012,7 +1215,7 @@ class BoardStore {
   #lockTimeoutMs;
   #sequence;
   constructor(directory, options = {}) {
-    this.directory = resolve3(directory);
+    this.directory = resolve4(directory);
     this.filePath = join3(this.directory, BOARD_FILE_NAME);
     this.#now = options.now ?? (() => new Date().toISOString());
     this.#lockTimeoutMs = options.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
@@ -1122,7 +1325,7 @@ class BoardStore {
         task.priority = patch.priority;
       task.updatedAt = this.#now();
       return task;
-    }, false);
+    }, { createIfMissing: false, sweepAssets: patch.description !== undefined });
   }
   async moveTask(taskId, status, position) {
     if (!isTaskStatus(status)) {
@@ -1144,14 +1347,14 @@ class BoardStore {
       }
       task.updatedAt = this.#now();
       return task;
-    }, false);
+    }, { createIfMissing: false });
   }
   async deleteTask(taskId) {
     return this.#transaction((board) => {
       const task = findTask(board, taskId);
       board.tasks.splice(board.tasks.indexOf(task), 1);
       return task;
-    }, false);
+    }, { createIfMissing: false, sweepAssets: true });
   }
   async readTask(taskId) {
     return findTask(await this.read(), taskId);
@@ -1175,7 +1378,7 @@ class BoardStore {
       task.comments.push(comment);
       task.updatedAt = now;
       return comment;
-    }, false);
+    }, { createIfMissing: false });
   }
   async deleteComment(taskId, commentId) {
     return this.#transaction((board) => {
@@ -1188,13 +1391,13 @@ class BoardStore {
       task.comments.splice(index, 1);
       task.updatedAt = this.#now();
       return comment;
-    }, false);
+    }, { createIfMissing: false, sweepAssets: true });
   }
-  async#transaction(mutate, createIfMissing = true) {
+  async#transaction(mutate, options = {}) {
     await mkdir4(this.directory, { recursive: true });
     return this.#withLock(async () => {
       const text = await this.#readRaw();
-      if (text === null && !createIfMissing) {
+      if (text === null && options.createIfMissing === false) {
         throw new BoardError("not_found", `No ${BOARD_FILE_NAME} in ${this.directory}.`);
       }
       const board = text === null ? createEmptyBoard(this.#defaultTitle()) : parseBoard(text, { now: this.#now() });
@@ -1202,8 +1405,22 @@ class BoardStore {
       const next = serializeBoard(board);
       if (next !== text)
         await this.#writeAtomic(next);
+      if (options.sweepAssets && text !== null) {
+        await this.#sweepClipboardAssets();
+      }
       return result;
     });
+  }
+  async#sweepClipboardAssets() {
+    let boardText;
+    try {
+      boardText = await this.#readRaw();
+    } catch {
+      return;
+    }
+    if (boardText === null)
+      return;
+    await cleanupClipboardAssets(this.directory, boardText);
   }
   async#withLock(run) {
     return withLock(join3(this.directory, BOARD_LOCK_NAME), run, {
@@ -1237,7 +1454,7 @@ class BoardStore {
     }
   }
   #defaultTitle() {
-    return basename(this.directory) || DEFAULT_TITLE2;
+    return basename2(this.directory) || DEFAULT_TITLE2;
   }
   async#nextTaskId(board) {
     const used = new Set(board.tasks.map((task) => task.id));
@@ -1266,10 +1483,10 @@ function isMissing2(error) {
 
 // src/core/projects.ts
 import { mkdir as mkdir5, readdir, readFile as readFile5, rename as rename4, rm as rm5, stat as stat4, writeFile as writeFile4 } from "node:fs/promises";
-import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute3, join as join4, resolve as resolve4 } from "node:path";
+import { basename as basename3, dirname as dirname2, isAbsolute as isAbsolute3, join as join4, resolve as resolve5 } from "node:path";
 var MAX_PARSE_BYTES = 4 * 1024 * 1024;
 function projectSlug(directory) {
-  const id = basename2(directory).normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const id = basename3(directory).normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return id || "project";
 }
 
@@ -1279,10 +1496,10 @@ class ProjectRegistry {
   #loaded = false;
   #loading = null;
   constructor(options = {}) {
-    this.file = options.file ? resolve4(options.file) : null;
+    this.file = options.file ? resolve5(options.file) : null;
     this.#entries = [];
     for (const seed of options.projects ?? []) {
-      const directory = resolve4(seed.directory);
+      const directory = resolve5(seed.directory);
       this.#entries.push({
         id: uniqueId(projectSlug(directory), this.#entries),
         directory
@@ -1305,13 +1522,13 @@ class ProjectRegistry {
     if (!isAbsolute3(value)) {
       throw new BoardError("invalid", "Project folder must be an absolute path.");
     }
-    const target = resolve4(value);
+    const target = resolve5(value);
     const existing = this.#byDirectory(target);
     const store = new BoardStore(existing?.directory ?? target);
     if (await store.exists()) {
       await store.migrateLegacyStatuses();
     } else {
-      await store.init(name?.trim() || basename2(store.directory));
+      await store.init(name?.trim() || basename3(store.directory));
     }
     if (existing)
       return describeProject(existing);
@@ -1337,8 +1554,8 @@ class ProjectRegistry {
     const byId = this.#entries.find((entry) => entry.id === value) ?? this.#entries.find((entry) => entry.id.toLowerCase() === value.toLowerCase());
     if (byId)
       return byId;
-    if (isAbsolute3(value) || basename2(value) === BOARD_FILE_NAME) {
-      const target = basename2(value) === BOARD_FILE_NAME ? dirname2(value) : resolve4(value);
+    if (isAbsolute3(value) || basename3(value) === BOARD_FILE_NAME) {
+      const target = basename3(value) === BOARD_FILE_NAME ? dirname2(value) : resolve5(value);
       const byPath = this.#byDirectory(target);
       if (byPath)
         return byPath;
@@ -1406,7 +1623,7 @@ class ProjectRegistry {
       const directory = typeof record.directory === "string" ? record.directory.trim() : "";
       if (!directory)
         continue;
-      const resolved = isAbsolute3(directory) ? resolve4(directory) : resolve4(dirname2(this.file), directory);
+      const resolved = isAbsolute3(directory) ? resolve5(directory) : resolve5(dirname2(this.file), directory);
       const id = typeof record.id === "string" && record.id.trim() ? record.id.trim() : projectSlug(resolved);
       this.#entries.push({
         id: uniqueId(id, this.#entries),
@@ -1428,7 +1645,7 @@ class ProjectRegistry {
 function projectInfoFromBoard(id, directory, boardPath, board, exists, updatedAt = null) {
   return {
     id,
-    name: board?.title || basename2(directory) || "Task Board",
+    name: board?.title || basename3(directory) || "Task Board",
     directory,
     boardPath,
     updatedAt: exists ? updatedAt : null,
@@ -1451,7 +1668,7 @@ async function describeProject(entry) {
   } catch {}
   return {
     id: entry.id,
-    name: (title ?? board?.title ?? basename2(entry.directory)) || "Task Board",
+    name: (title ?? board?.title ?? basename3(entry.directory)) || "Task Board",
     directory: entry.directory,
     boardPath: store.filePath,
     updatedAt,
@@ -1467,7 +1684,7 @@ async function projectTitle(entry) {
         return title;
     }
   } catch {}
-  return basename2(entry.directory) || "Task Board";
+  return basename3(entry.directory) || "Task Board";
 }
 function uniqueId(base, entries) {
   const taken = new Set(entries.map((entry) => entry.id));
@@ -1480,7 +1697,7 @@ function uniqueId(base, entries) {
   }
 }
 function pathKey(path) {
-  const normalized = resolve4(path);
+  const normalized = resolve5(path);
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 async function writeFileAtomic(file, body) {
@@ -2369,8 +2586,8 @@ for (let index = 0;index < argv.length; index += 1) {
       index += 1;
   }
 }
-var service = projectsFile ? new TaskBoardService({ projectsFile: resolve5(projectsFile), defaultProject }) : new TaskBoardService({
-  projects: [{ directory: resolve5(directory ?? process.cwd()) }],
+var service = projectsFile ? new TaskBoardService({ projectsFile: resolve6(projectsFile), defaultProject }) : new TaskBoardService({
+  projects: [{ directory: resolve6(directory ?? process.cwd()) }],
   defaultProject
 });
 await runMcpServer({ service });
