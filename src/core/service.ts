@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { readProjectImageFile, type ProjectImage } from "./images.ts";
 import { BoardStore } from "./store.ts";
 import {
   ProjectRegistry,
@@ -126,6 +127,18 @@ export class TaskBoardService {
       exists,
       columns: groupColumns(board.tasks),
     };
+  }
+
+  /**
+   * Reads an image below the registered project folder. The HTTP layer only
+   * exposes this behind the board's existing token/session guard.
+   */
+  async readProjectImage(
+    project: string | undefined,
+    path: string,
+  ): Promise<ProjectImage> {
+    const resolved = await this.resolve(project);
+    return readProjectImageFile(resolved.directory, path);
   }
 
   async getAllTasksBoard(): Promise<AllTasksBoardView> {

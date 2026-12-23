@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { ProjectImage } from "../core/images.ts";
 import { TaskBoardService } from "../core/service.ts";
 import { readNewTaskInput, readTaskPatch } from "../core/inputs.ts";
 import { isRecord } from "../core/json.ts";
@@ -19,7 +20,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "no-referrer",
   "x-taskboard": "magpie-task-board",
   "content-security-policy":
-    "default-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; script-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; style-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:* data:; connect-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*",
+    "default-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; script-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; style-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self' blob: data: https: http:; connect-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*",
 };
 
 interface Asset {
@@ -122,7 +123,7 @@ export async function startBoardServer(
       ) {
         response.headers.append(
           "set-cookie",
-          `${SESSION_COOKIE}=${options.token}; HttpOnly; SameSite=Strict; Path=/`,
+          `${SESSION_COOKIE}=${options.token}; HttpOnly; SameSite=Strict; Path=/api`,
         );
       }
       return withCors(response, origin);
@@ -338,6 +339,11 @@ async function handleApi(
     if (segments.length === 2 && method === "GET") {
       return json({ projects: await service.listProjects() });
     }
+    if (segments[2] === "image" && segments.length === 3) {
+      if (method !== "GET") return methodNotAllowed();
+      const path = url.searchParams.get("path") ?? "";
+      return imageResponse(await service.readProjectImage(project, path));
+    }
     if (segments[2] === "add" && segments.length === 3 && method === "POST") {
       const body = await readJsonBody(request);
       const directory = typeof body.directory === "string" ? body.directory.trim() : "";
@@ -467,6 +473,21 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown>> 
 
 function methodNotAllowed(): Response {
   return json({ error: "Method not allowed." }, 405);
+}
+
+function imageResponse(image: ProjectImage): Response {
+  return new Response(image.bytes as BodyInit, {
+    headers: {
+      "content-type": image.type,
+      "content-length": String(image.bytes.byteLength),
+      "cache-control": "no-store",
+      "content-disposition": "inline",
+      ...SECURITY_HEADERS,
+      "content-security-policy": image.svg
+        ? "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+        : "default-src 'none'; sandbox",
+    },
+  });
 }
 
 function json(data: unknown, status = 200): Response {

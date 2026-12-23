@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BoardStore } from "../src/core/store.ts";
 import { startBoardServer, type BoardServer } from "../src/server/app.ts";
@@ -82,7 +82,12 @@ describe("HTTP board UI server", () => {
     const html = await page.text();
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toContain("text/html");
-    expect(page.headers.get("content-security-policy")).toContain("default-src 'self'");
+    const csp = page.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("img-src 'self' blob: data: https: http:;");
+    expect(csp).toContain(
+      "script-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*;",
+    );
     expect(html).toContain('id="board"');
     expect(html).toContain('id="project-menu"');
     expect(html).toContain('id="project-menu-delete"');
@@ -107,6 +112,130 @@ describe("HTTP board UI server", () => {
       expect(response.headers.get("content-type")).toBe("font/woff2");
     }
     expect((await fetch(`${server.url}/nope`)).status).toBe(404);
+  });
+
+  test("serves project images behind auth with type and path guards", async () => {
+    const token = "{{SECRET_img1tok}}";
+    const base = await tempDir();
+    dirs.push(base);
+    const directory = join(base, "pics");
+    await mkdir(join(directory, "images"), { recursive: true });
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    await writeFile(join(directory, "images", "猫 图.png"), png);
+    await writeFile(join(directory, "images", "note.txt"), "not an image");
+    await writeFile(
+      join(directory, "logo.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" /></svg>',
+    );
+    await writeFile(
+      join(directory, "evil.png"),
+      "<html><script>alert(1)</script></html>",
+    );
+    await writeFile(
+      join(directory, "large.png"),
+      Buffer.concat([png, Buffer.alloc(21 * 1024 * 1024)]),
+    );
+    await writeFile(join(base, "outside.png"), png);
+    let linked = false;
+    try {
+      await symlink(base, join(directory, "linked"), "junction");
+      linked = true;
+    } catch {
+      // Creating a link can need privileges on some Windows setups.
+    }
+    const { server } = await makeServer({
+      token,
+      projects: [directory],
+    });
+    const imagePath = (path: string, project = "pics") =>
+      `${server.url}/api/projects/image?project=${encodeURIComponent(project)}&path=${encodeURIComponent(path)}`;
+
+    expect((await fetch(imagePath("images/猫 图.png"))).status).toBe(401);
+
+    const image = await fetch(imagePath("images/猫 图.png"), {
+      headers: { "x-taskboard-token": token },
+    });
+    expect(image.status).toBe(200);
+    expect(image.headers.get("content-type")).toBe("image/png");
+    expect(image.headers.get("cache-control")).toBe("no-store");
+    expect(
+      Buffer.from(await image.arrayBuffer()).equals(png),
+    ).toBe(true);
+
+    const svg = await fetch(imagePath("logo.svg"), {
+      headers: { "x-taskboard-token": token },
+    });
+    expect(svg.status).toBe(200);
+    expect(svg.headers.get("content-type")).toBe("image/svg+xml");
+    expect(svg.headers.get("content-security-policy")).toContain(
+      "default-src 'none'",
+    );
+    expect(svg.headers.get("content-security-policy")).toContain("sandbox");
+
+    for (const path of [
+      "../outside.png",
+      "images/../../outside.png",
+      "%2e%2e%2foutside.png",
+      "C:/Windows/win.ini",
+      "/etc/passwd",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+    ]) {
+      const response = await fetch(imagePath(path), {
+        headers: { "x-taskboard-token": token },
+      });
+      expect({ path, status: response.status }).toEqual({ path, status: 400 });
+    }
+    if (linked) {
+      const escape = await fetch(imagePath("linked/outside.png"), {
+        headers: { "x-taskboard-token": token },
+      });
+      expect(escape.status).toBe(400);
+    }
+
+    for (const path of ["images/note.txt", "evil.png", "large.png"]) {
+      const response = await fetch(imagePath(path), {
+        headers: { "x-taskboard-token": token },
+      });
+      expect({ path, status: response.status }).toEqual({ path, status: 400 });
+    }
+
+    const missing = await fetch(imagePath("images/missing.png"), {
+      headers: { "x-taskboard-token": token },
+    });
+    expect(missing.status).toBe(404);
+  });
+
+  test("keeps same-named images inside their own project", async () => {
+    const base = await tempDir();
+    dirs.push(base);
+    const red = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1,
+    ]);
+    const blue = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 2,
+    ]);
+    for (const [name, bytes] of [["red", red], ["blue", blue]] as const) {
+      const directory = join(base, name);
+      await mkdir(join(directory, "images"), { recursive: true });
+      await writeFile(join(directory, "images", "same.png"), bytes);
+    }
+    const { server } = await makeServer({
+      projects: [join(base, "red"), join(base, "blue")],
+    });
+    const read = async (project: string) =>
+      Buffer.from(
+        await (
+          await fetch(
+            `${server.url}/api/projects/image?project=${project}&path=${encodeURIComponent("images/same.png")}`,
+          )
+        ).arrayBuffer(),
+      );
+    expect((await read("red")).equals(red)).toBe(true);
+    expect((await read("blue")).equals(blue)).toBe(true);
   });
 
   test("starts with no projects and reports health", async () => {
@@ -492,6 +621,7 @@ describe("HTTP board UI server", () => {
     expect(html).toContain(`content="${token}"`);
     expect(html).toContain("9.9.9");
     expect(page.headers.get("set-cookie")).toContain(`tb_session=${token}`);
+    expect(page.headers.get("set-cookie")).toContain("Path=/api");
 
     const byCookie = await fetch(`${server.url}/api/projects`, {
       headers: { cookie: `tb_session=${token}` },
