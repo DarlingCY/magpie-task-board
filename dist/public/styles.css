@@ -386,6 +386,8 @@ code {
   flex: none;
   align-items: center;
   gap: 8px;
+  /* Match the 28px add button plus 7px vertical padding. */
+  min-height: 35px;
   padding: 4px 2px 3px;
 }
 
@@ -572,6 +574,28 @@ code {
   margin-left: auto;
   color: var(--muted);
   white-space: nowrap;
+}
+
+.card-reject {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--red) 32%, var(--line));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--red);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.comment-count:not([hidden]) ~ .card-reject {
+  margin-left: 0;
+}
+
+.card-reject:hover {
+  background: var(--red-soft);
 }
 
 .card-updated {
@@ -1053,6 +1077,19 @@ select {
   margin: 0;
   color: var(--fg-2);
   line-height: 1.6;
+}
+
+.reject-target {
+  margin: 0;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.reject-target strong {
+  color: var(--fg);
+  font-weight: 600;
 }
 
 .dialog-footer {

@@ -313,6 +313,36 @@ Explain the API.
     expect(stored.comments).toHaveLength(2);
   });
 
+  test("acceptance leaves only through reject and records the required comment", async () => {
+    const store = await makeStore();
+    const task = await store.createTask({ title: "Delivered" });
+    await store.applyTransition(task.id, (status) =>
+      planTransition(status, "start"),
+    );
+    await store.applyTransition(task.id, (status) =>
+      planTransition(status, "submit"),
+    );
+
+    for (const status of ["todo", "confirm", "in-progress"] as const) {
+      await expect(store.moveTask(task.id, status)).rejects.toThrow("打回");
+      await expect(
+        store.updateTask(task.id, { status }),
+      ).rejects.toThrow("打回");
+    }
+    expect((await store.readTask(task.id)).status).toBe("acceptance");
+
+    const rejected = await store.applyTransition(task.id, (status) =>
+      planTransition(status, "reject", { comment: "  Fix the header  " }),
+    );
+    expect(rejected.status).toBe("in-progress");
+    expect(rejected.comments.map((comment) => comment.body)).toEqual([
+      "Fix the header",
+    ]);
+    const stored = await store.readTask(task.id);
+    expect(stored.status).toBe("in-progress");
+    expect(stored.comments).toHaveLength(1);
+  });
+
   test("complete deletes an acceptance task and sweeps only last-referenced screenshots", async () => {
     const store = await makeStore();
     await store.init("Acceptance delete");

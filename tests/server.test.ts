@@ -109,6 +109,7 @@ describe("HTTP board UI server", () => {
     expect(html).toContain('id="project-menu"');
     expect(html).toContain('id="project-menu-delete"');
     expect(html).toContain('id="browse-project"');
+    expect(html).toContain('id="reject-dialog"');
     expect(html).toContain('src="/app.js"');
 
     const script = await fetch(`${server.url}/app.js`);
@@ -116,6 +117,7 @@ describe("HTTP board UI server", () => {
     const scriptText = await script.text();
     expect(scriptText).toContain("openTaskDialog");
     expect(scriptText).toContain("openProjectMenu");
+    expect(scriptText).toContain("openRejectDialog");
     expect(scriptText).toContain("/api/projects/pick-directory");
     expect(scriptText).not.toContain("project-remove");
     const theme = await fetch(`${server.url}/theme.js`);
@@ -645,6 +647,8 @@ describe("HTTP board UI server", () => {
     const taskUrl = "/api/tasks?project=website";
     const taskPath = (id: string) => `/api/tasks/${id}?project=website`;
     const movePath = (id: string) => `/api/tasks/${id}/move?project=website`;
+    const rejectPath = (id: string) =>
+      `/api/tasks/${id}/reject?project=website`;
     const call = (method: string, path: string, body?: Record<string, unknown>) =>
       request<Task>(server, path, { method, body });
     const inProgress = async (title: string) =>
@@ -693,11 +697,79 @@ describe("HTTP board UI server", () => {
     expect(kept.data.status).toBe("acceptance");
     expect(kept.data.priority).toBe("high");
 
-    const returned = await call("POST", movePath(second.id), {
-      status: "in-progress",
+    for (const status of ["todo", "confirm", "in-progress"] as const) {
+      const moveRejected = await request<{ error: string }>(
+        server,
+        movePath(second.id),
+        { method: "POST", body: { status } },
+      );
+      expect(moveRejected.status).toBe(400);
+      expect(moveRejected.data.error).toContain("打回");
+
+      const patchRejected = await request<{ error: string }>(
+        server,
+        taskPath(second.id),
+        { method: "PATCH", body: { status } },
+      );
+      expect(patchRejected.status).toBe(400);
+      expect(patchRejected.data.error).toContain("打回");
+    }
+
+    const missingReject = await request<{ error: string }>(
+      server,
+      rejectPath(second.id),
+      { method: "POST", body: {} },
+    );
+    expect(missingReject.status).toBe(400);
+    expect(missingReject.data.error).toContain("comment");
+
+    const blankReject = await request<{ error: string }>(
+      server,
+      rejectPath(second.id),
+      { method: "POST", body: { comment: "   " } },
+    );
+    expect(blankReject.status).toBe(400);
+    expect(blankReject.data.error).toContain("comment");
+
+    const stillWaiting = await request<BoardView>(
+      server,
+      "/api/board?project=website",
+    );
+    const waitingTask = stillWaiting.data.columns[3]!.tasks.find(
+      (task) => task.id === second.id,
+    );
+    expect(waitingTask?.status).toBe("acceptance");
+    expect(waitingTask?.comments).toEqual([]);
+
+    const rejected = await call("POST", rejectPath(second.id), {
+      comment: "  Fix the header and add tests  ",
     });
-    expect(returned.status).toBe(200);
-    expect(returned.data.status).toBe("in-progress");
+    expect(rejected.status).toBe(200);
+    expect(rejected.data.status).toBe("in-progress");
+    expect(rejected.data.comments.map((comment) => comment.body)).toEqual([
+      "Fix the header and add tests",
+    ]);
+
+    const afterReject = await request<BoardView>(
+      server,
+      "/api/board?project=website",
+    );
+    expect(afterReject.data.columns[2]!.tasks.map((task) => task.id)).toEqual([
+      second.id,
+    ]);
+    expect(afterReject.data.columns[3]!.tasks.map((task) => task.id)).toEqual([
+      doing.id,
+    ]);
+
+    const wrongStatus = await request<{ error: string }>(
+      server,
+      rejectPath(second.id),
+      { method: "POST", body: { comment: "Again" } },
+    );
+    expect(wrongStatus.status).toBe(400);
+    expect((await call("POST", movePath(second.id), acceptance)).data.status).toBe(
+      "acceptance",
+    );
   });
 
   test("uses the only project when a request omits the project", async () => {

@@ -1302,6 +1302,7 @@ var DEFAULT_TITLE2 = "Task Board";
 var CONFIRM_TO_TODO_ONLY = "待确认任务确认后只能转为待办：请先确认并转为待办，再开始执行。";
 var ACCEPTANCE_FROM_IN_PROGRESS_ONLY = "只有进行中的任务可以移入待验收（acceptance）：任务需先处于进行中（in-progress）并交付后才能等待验收。";
 var CANNOT_CREATE_IN_ACCEPTANCE = "任务不能直接创建在待验收（acceptance）列：请先创建到待办或进行中（in-progress），交付后再移入待验收。";
+var ACCEPTANCE_REJECT_ONLY = "待验收任务只能通过「打回」退回进行中（in-progress），并填写打回评论。";
 
 class BoardStore {
   directory;
@@ -1459,14 +1460,18 @@ class BoardStore {
       if (status === task.status && comment === undefined) {
         return { task, changed: false, deleted: false };
       }
-      assertStatusChangeAllowed(task.status, status);
-      const now = this.#now();
+      let body;
       if (comment !== undefined) {
-        const body = normalizeBody(comment);
+        body = normalizeBody(comment);
         if (!body)
           throw new BoardError("invalid", "Comment body is required.");
-        appendComment(task, body, now);
       }
+      assertStatusChangeAllowed(task.status, status, {
+        allowAcceptanceReject: body !== undefined
+      });
+      const now = this.#now();
+      if (body !== undefined)
+        appendComment(task, body, now);
       if (status !== task.status)
         placeTaskInStatus(board, task, status);
       task.updatedAt = now;
@@ -1587,11 +1592,14 @@ function findTask(board, taskId) {
     throw new BoardError("not_found", `Task ${taskId} not found.`);
   return task;
 }
-function assertStatusChangeAllowed(current, next) {
+function assertStatusChangeAllowed(current, next, options = {}) {
   if (current === next)
     return;
   if (current === "confirm" && next !== "todo") {
     throw new BoardError("invalid", CONFIRM_TO_TODO_ONLY);
+  }
+  if (current === "acceptance" && !(options.allowAcceptanceReject && next === "in-progress")) {
+    throw new BoardError("invalid", ACCEPTANCE_REJECT_ONLY);
   }
   if (next === "acceptance" && current !== "in-progress") {
     throw new BoardError("invalid", ACCEPTANCE_FROM_IN_PROGRESS_ONLY);
@@ -1955,15 +1963,17 @@ async function fileExists(path) {
 var NOT_STARTED = "Cannot complete a task that has not been started: call start_task first, then submit_task when the work is delivered, wait for the user's acceptance confirmation, and only then call complete_task with userConfirmed: true.";
 var NOT_SUBMITTED = "Cannot complete a task still in progress: the delivered work has not been submitted for user acceptance yet. Call submit_task first, wait for the user to confirm acceptance, then call complete_task with userConfirmed: true.";
 var AWAITING_USER = "Cannot complete a task waiting in confirm: the user has not confirmed yet. Wait for their answer, then call confirm_task with userConfirmed: true (confirm -> todo), start_task (todo -> in-progress), submit_task (in-progress -> acceptance), and finally complete_task with userConfirmed: true after the user accepts.";
-var COMPLETE_NEEDS_ACCEPTANCE = "Cannot complete a task awaiting acceptance: the user has not accepted the delivered work yet. Wait for the user's acceptance confirmation, then call complete_task with userConfirmed: true; never assert userConfirmed on your own.";
+var COMPLETE_NEEDS_ACCEPTANCE = "Cannot complete a task awaiting acceptance: the user has not accepted the delivered work yet. Wait for the user's acceptance confirmation, then call complete_task with userConfirmed: true; never assert userConfirmed on your own. If the user rejects the delivered work, call reject_task with the required comment to return it to in-progress instead.";
 var SUBMIT_NOT_STARTED = "Cannot submit a task that has not been started: call start_task first, then submit_task when the work is delivered for user acceptance.";
 var SUBMIT_AWAITING_CONFIRM = "Cannot submit a task waiting in confirm: the user has not confirmed yet. Wait for their answer, then call confirm_task with userConfirmed: true (confirm -> todo), start_task (todo -> in-progress), and finally submit_task.";
 var CONFIRM_NEEDS_USER = "Cannot start a task waiting in confirm: the user has not confirmed yet. Wait for their answer, then call confirm_task with userConfirmed: true; it moves the task back to todo, and only then does start_task enter work. Never confirm or start it on your own. get_board, add_comment and update_task still work while it waits.";
 var CONFIRM_NEEDS_QUESTION = "request_confirmation needs `question`: the concrete question or options the user must answer. Confirm is a gate for a human decision and never a done state; delivered work is submitted with submit_task and completed with complete_task after the user accepts.";
 var CONFIRM_ONLY_IN_CONFIRM = "confirm_task only applies to a task waiting in confirm: a todo task is already queued (start_task), an in-progress task is already being worked on, and an acceptance task has been delivered and waits for the user.";
 var CONFIRM_TASK_NEEDS_USER = "Cannot move a task out of confirm: the user has not confirmed yet. Wait for their answer, then call confirm_task with userConfirmed: true and, when useful, their answer as `comment`; never confirm on your own.";
-var ACCEPTANCE_CANNOT_START = "Cannot start a task awaiting acceptance: it was delivered and is waiting for the user. Only a human can move it back to in-progress on the board if more work is needed.";
-var ACCEPTANCE_CANNOT_REQUEST_CONFIRMATION = "Cannot request confirmation for a task awaiting acceptance: it was delivered and is waiting for the user. Only a human can move it back to in-progress on the board if more work is needed.";
+var ACCEPTANCE_CANNOT_START = "Cannot start a task awaiting acceptance: it was delivered and is waiting for the user. If the user rejects the delivered work, call reject_task with the required comment to return it to in-progress; otherwise wait for acceptance.";
+var ACCEPTANCE_CANNOT_REQUEST_CONFIRMATION = "Cannot request confirmation for a task awaiting acceptance: it was delivered and is waiting for the user. If the user rejects the delivered work, call reject_task with the required comment to return it to in-progress; otherwise wait for acceptance.";
+var REJECT_NOT_IN_ACCEPTANCE = "reject_task only applies to a task waiting in acceptance: todo tasks have not been delivered (use start_task then submit_task), in-progress tasks are already being worked on, and confirm tasks need confirm_task.";
+var REJECT_NEEDS_COMMENT = "reject_task requires `comment`: explain why the delivered work was rejected and what needs changing; it is recorded as a task comment and moves the task back to in-progress.";
 function planTransition(current, action, context = {}) {
   switch (action) {
     case "start": {
@@ -1985,6 +1995,16 @@ function planTransition(current, action, context = {}) {
         throw new BoardError("invalid", SUBMIT_NOT_STARTED);
       }
       throw new BoardError("invalid", SUBMIT_AWAITING_CONFIRM);
+    }
+    case "reject": {
+      if (current !== "acceptance") {
+        throw new BoardError("invalid", REJECT_NOT_IN_ACCEPTANCE);
+      }
+      const comment = context.comment?.trim();
+      if (!comment) {
+        throw new BoardError("invalid", REJECT_NEEDS_COMMENT);
+      }
+      return { status: "in-progress", comment };
     }
     case "request_confirmation": {
       if (current === "acceptance") {
@@ -2148,6 +2168,9 @@ class TaskBoardService {
   async submitTask(project, taskId) {
     return this.#applyWorkflow(project, taskId, "submit");
   }
+  async rejectTask(project, taskId, comment) {
+    return this.#applyWorkflow(project, taskId, "reject", { comment });
+  }
   async completeTask(project, taskId, options = {}) {
     return this.#applyWorkflow(project, taskId, "complete", {
       userConfirmed: options.userConfirmed
@@ -2270,7 +2293,7 @@ var TASK_ID_SCHEMA = {
   description: "Task id from the board, e.g. 202612230001; older boards use TASK-1."
 };
 var CONFIRM_GATE_NOTE = "`confirm` is a gate for a human decision, never a done state: get_board, add_comment and update_task still work there, and only confirm_task with userConfirmed: true moves it back to todo.";
-var INTENT_TOOLS_NOTE = "Statuses change only through start_task, request_confirmation, confirm_task, submit_task and complete_task.";
+var INTENT_TOOLS_NOTE = "Statuses change only through start_task, request_confirmation, confirm_task, submit_task, reject_task and complete_task.";
 function textArg(args, key, label = key) {
   const value = args[key];
   if (typeof value !== "string" || !value.trim()) {
@@ -2298,6 +2321,13 @@ function requiredUserConfirmed(args) {
     throw new BoardError("invalid", "complete_task requires `userConfirmed: true` from the user's acceptance; never complete a task on your own.");
   }
   return true;
+}
+function requiredRejectComment(args) {
+  const value = args.comment;
+  if (typeof value !== "string" || !value.trim()) {
+    throw new BoardError("invalid", "reject_task requires `comment`: explain why the delivered work was rejected and what needs changing; it is recorded as a task comment.");
+  }
+  return value;
 }
 function optionalText(args, key) {
   const value = args[key];
@@ -2444,7 +2474,7 @@ function createTools(service) {
     {
       name: "start_task",
       title: "Start a task",
-      description: "Enter work on a task: todo -> in-progress (no-op when already in-progress). Rejects tasks in confirm (confirm_task first) and acceptance (delivered work; only the user can return it to in-progress on the board). " + INTENT_TOOLS_NOTE + " " + CONFIRM_GATE_NOTE,
+      description: "Enter work on a task: todo -> in-progress (no-op when already in-progress). Rejects tasks in confirm (confirm_task first) and acceptance (delivered work; if the user rejects it, call reject_task with the required comment, otherwise wait for acceptance). " + INTENT_TOOLS_NOTE + " " + CONFIRM_GATE_NOTE,
       inputSchema: {
         type: "object",
         properties: {
@@ -2469,7 +2499,7 @@ function createTools(service) {
     {
       name: "request_confirmation",
       title: "Request a user decision",
-      description: `Ask the user to decide: todo/in-progress -> confirm (a task already in confirm gets the new question as a comment). \`question\` is required and recorded as a comment: state the concrete question or options the user must answer. Use it only when blocked on a decision, never for finished work (use submit_task); rejects tasks in acceptance. ${INTENT_TOOLS_NOTE}`,
+      description: `Ask the user to decide: todo/in-progress -> confirm (a task already in confirm gets the new question as a comment). \`question\` is required and recorded as a comment: state the concrete question or options the user must answer. Use it only when blocked on a decision, never for finished work (use submit_task); rejects tasks in acceptance (use reject_task if the user rejects the delivered work). ${INTENT_TOOLS_NOTE}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -2546,9 +2576,32 @@ function createTools(service) {
       }
     },
     {
+      name: "reject_task",
+      title: "Reject delivered work",
+      description: `Send delivered work back for fixes: acceptance (待验收) -> in-progress (进行中). \`comment\` is required and recorded as a task comment in the same write: explain why the delivered work was rejected and what needs changing. Use it when the user rejects the delivered work or asks to send it back; the task, its earlier comments and screenshots stay on the board. Rejects todo, confirm and in-progress tasks; after the fixes call submit_task again. ${INTENT_TOOLS_NOTE}`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: PROJECT_SCHEMA,
+          taskId: TASK_ID_SCHEMA,
+          comment: {
+            type: "string",
+            description: "Required rejection comment: why the delivered work was rejected and what needs changing; recorded as a task comment."
+          }
+        },
+        required: ["taskId", "comment"],
+        additionalProperties: false
+      },
+      annotations: {
+        destructiveHint: false,
+        openWorldHint: false
+      },
+      handler: async (args) => service.rejectTask(readProjectReference(args.project), textArg(args, "taskId"), requiredRejectComment(args))
+    },
+    {
       name: "complete_task",
       title: "Complete an accepted task",
-      description: `Finish a task the user has accepted in acceptance (待验收): deletes the task and its comments from the board and returns the removed task with \`deleted: true\`. Requires \`userConfirmed: true\` only after the user explicitly accepts the delivered work; never assume acceptance. Rejects todo, confirm and in-progress, and rejects missing or false confirmation. Managed screenshots are removed only when this was their last reference. Use submit_task to deliver work for acceptance; delete_task is only when the user explicitly asks to delete a task. ${INTENT_TOOLS_NOTE}`,
+      description: `Finish a task the user has accepted in acceptance (待验收): deletes the task and its comments from the board and returns the removed task with \`deleted: true\`. Requires \`userConfirmed: true\` only after the user explicitly accepts the delivered work; never assume acceptance. If the user rejects the delivered work, call reject_task with the required comment instead. Rejects todo, confirm and in-progress, and rejects missing or false confirmation. Managed screenshots are removed only when this was their last reference. Use submit_task to deliver work for acceptance; delete_task is only when the user explicitly asks to delete a task. ${INTENT_TOOLS_NOTE}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -2652,7 +2705,7 @@ class McpProtocol {
             title: "Magpie Task Board",
             version: SERVER_VERSION
           },
-          instructions: "Task boards live in TaskBoard.md files. Statuses: `confirm` (待确认, a gate for a human decision, never a done state), `todo` (待办), `in-progress` (进行中), and `acceptance` (待验收, delivered work waiting for the user's acceptance). You never set a status directly: express intent through the five intent tools start_task, request_confirmation, confirm_task, submit_task and complete_task, and the server performs the transition. start_task: todo -> in-progress (no-op in-progress; rejects confirm and acceptance). request_confirmation: todo/in-progress -> confirm; `question` is required and recorded as a comment; use only when blocked on a decision; rejects acceptance. confirm_task: confirm -> todo, only with `userConfirmed: true` after the user answered; optional `comment` records the answer; rejects other columns. submit_task: in-progress -> acceptance (repeating it in acceptance is a no-op); keeps the task, comments and screenshots; rejects todo and confirm; `summary` is echoed only and never stored. complete_task: deletes an acceptance task only with `userConfirmed: true` after the user explicitly accepts the delivered work — never assume acceptance; returns `{deleted: true, task}`, removes the task and its comments, and removes managed screenshots only when this was their last reference; rejects todo, confirm and in-progress and rejects missing or false confirmation. A task in acceptance waits for the user: only the user can return it to in-progress on the board; deliver work with submit_task, never with complete_task. delete_task is only for when the user explicitly asks to delete a task (any task), separate from acceptance completion. A task in confirm is NOT locked: get_board, add_comment and update_task still work there, and only confirm_task moves it out. Call list_projects, then create_task, update_task, add_comment, delete_task, start_task, request_confirmation, confirm_task, submit_task or complete_task. Comments are append-only for you: the user removes them on the board. Pass `project` to work on another project."
+          instructions: "Task boards live in TaskBoard.md files. Statuses: `confirm` (待确认, a gate for a human decision, never a done state), `todo` (待办), `in-progress` (进行中), and `acceptance` (待验收, delivered work waiting for the user's acceptance). You never set a status directly: express intent through the six intent tools start_task, request_confirmation, confirm_task, submit_task, reject_task and complete_task, and the server performs the transition. start_task: todo -> in-progress (no-op in-progress; rejects confirm and acceptance). request_confirmation: todo/in-progress -> confirm; `question` is required and recorded as a comment; use only when blocked on a decision; rejects acceptance. confirm_task: confirm -> todo, only with `userConfirmed: true` after the user answered; optional `comment` records the answer; rejects other columns. submit_task: in-progress -> acceptance (repeating it in acceptance is a no-op); keeps the task, comments and screenshots; rejects todo and confirm; `summary` is echoed only and never stored. reject_task: acceptance -> in-progress, with a required `comment` recording why the delivered work was rejected; rejects todo, confirm and in-progress; call submit_task again after fixes. complete_task: deletes an acceptance task only with `userConfirmed: true` after the user explicitly accepts the delivered work — never assume acceptance; returns `{deleted: true, task}`, removes the task and its comments, and removes managed screenshots only when this was their last reference; rejects todo, confirm and in-progress and rejects missing or false confirmation. A task in acceptance waits for the user: the user may accept it (complete_task) or reject it (reject_task with a comment; the web board's 打回 action requires the same comment); deliver work with submit_task, never with complete_task. delete_task is only for when the user explicitly asks to delete a task (any task), separate from acceptance completion. A task in confirm is NOT locked: get_board, add_comment and update_task still work there, and only confirm_task moves it out. Call list_projects, then create_task, update_task, add_comment, delete_task, start_task, request_confirmation, confirm_task, submit_task, reject_task or complete_task. Comments are append-only for you: the user removes them on the board. Pass `project` to work on another project."
         };
       }
       case "ping":
@@ -3387,6 +3440,11 @@ async function handleApi(request, url, service, picker) {
       const status = body.status;
       const position = typeof body.position === "number" && Number.isFinite(body.position) ? body.position : undefined;
       return json(await service.moveTask(project, taskId, status, position));
+    }
+    if (taskId && segments[3] === "reject" && segments.length === 4 && method === "POST") {
+      const body = await readJsonBody(request);
+      const comment = typeof body.comment === "string" ? body.comment : "";
+      return json(await service.rejectTask(project, taskId, comment));
     }
     if (taskId && segments[3] === "comments" && segments.length === 4 && method === "POST") {
       const body = await readJsonBody(request);

@@ -39,6 +39,9 @@ const ACCEPTANCE_FROM_IN_PROGRESS_ONLY =
 const CANNOT_CREATE_IN_ACCEPTANCE =
   "任务不能直接创建在待验收（acceptance）列：请先创建到待办或进行中（in-progress），交付后再移入待验收。";
 
+const ACCEPTANCE_REJECT_ONLY =
+  "待验收任务只能通过「打回」退回进行中（in-progress），并填写打回评论。";
+
 export interface BoardStoreOptions {
   now?: () => string;
   lockTimeoutMs?: number;
@@ -243,13 +246,16 @@ export class BoardStore {
         if (status === task.status && comment === undefined) {
           return { task, changed: false, deleted: false };
         }
-        assertStatusChangeAllowed(task.status, status);
-        const now = this.#now();
+        let body: string | undefined;
         if (comment !== undefined) {
-          const body = normalizeBody(comment);
+          body = normalizeBody(comment);
           if (!body) throw new BoardError("invalid", "Comment body is required.");
-          appendComment(task, body, now);
         }
+        assertStatusChangeAllowed(task.status, status, {
+          allowAcceptanceReject: body !== undefined,
+        });
+        const now = this.#now();
+        if (body !== undefined) appendComment(task, body, now);
         if (status !== task.status) placeTaskInStatus(board, task, status);
         task.updatedAt = now;
         return { task, changed: true, deleted: false };
@@ -414,16 +420,24 @@ function findTask(board: Board, taskId: string): Task {
 
 /**
  * Human-board status rules: a task in confirm leaves confirm only to todo,
- * and acceptance is entered only from in-progress (staying in the same column
- * is always allowed so tasks can be edited and reordered).
+ * acceptance is entered only from in-progress, and leaving acceptance requires
+ * the reject workflow (in-progress plus a comment). Staying in the same column
+ * is always allowed so tasks can be edited and reordered.
  */
 function assertStatusChangeAllowed(
   current: TaskStatus,
   next: TaskStatus,
+  options: { allowAcceptanceReject?: boolean } = {},
 ): void {
   if (current === next) return;
   if (current === "confirm" && next !== "todo") {
     throw new BoardError("invalid", CONFIRM_TO_TODO_ONLY);
+  }
+  if (
+    current === "acceptance" &&
+    !(options.allowAcceptanceReject && next === "in-progress")
+  ) {
+    throw new BoardError("invalid", ACCEPTANCE_REJECT_ONLY);
   }
   if (next === "acceptance" && current !== "in-progress") {
     throw new BoardError("invalid", ACCEPTANCE_FROM_IN_PROGRESS_ONLY);

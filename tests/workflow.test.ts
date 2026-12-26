@@ -3,7 +3,13 @@ import { BoardError } from "../src/core/types.ts";
 import { planTransition } from "../src/core/workflow.ts";
 
 type Status = "confirm" | "todo" | "in-progress" | "acceptance";
-type Action = "start" | "submit" | "request_confirmation" | "confirm" | "complete";
+type Action =
+  | "start"
+  | "submit"
+  | "reject"
+  | "request_confirmation"
+  | "confirm"
+  | "complete";
 
 function planError(
   current: Status,
@@ -41,10 +47,10 @@ describe("planTransition", () => {
     ).toContain("confirm_task");
   });
 
-  test("start rejects a task awaiting acceptance and points at the board", () => {
+  test("start rejects a task awaiting acceptance and points at reject_task", () => {
     const blocked = planError("acceptance", "start");
     expect(blocked.message).toContain("acceptance");
-    expect(blocked.message).toContain("board");
+    expect(blocked.message).toContain("reject_task");
     expect(blocked.message).toContain("in-progress");
   });
 
@@ -58,6 +64,32 @@ describe("planTransition", () => {
   test("submit rejects todo and confirm tasks with the next step", () => {
     expect(planError("todo", "submit").message).toContain("start_task");
     expect(planError("confirm", "submit").message).toContain("confirm_task");
+  });
+
+  test("reject sends acceptance back to in-progress and records the comment", () => {
+    expect(
+      planTransition("acceptance", "reject", {
+        comment: "  Fix the header and add tests  ",
+      }),
+    ).toEqual({
+      status: "in-progress",
+      comment: "Fix the header and add tests",
+    });
+  });
+
+  test("reject requires a non-empty comment", () => {
+    for (const comment of [undefined, "", "   "]) {
+      const error = planError("acceptance", "reject", { comment });
+      expect(error.message).toContain("comment");
+      expect(error.message).toContain("in-progress");
+    }
+  });
+
+  test("reject rejects todo, confirm and in-progress tasks", () => {
+    for (const current of ["todo", "confirm", "in-progress"] as const) {
+      const error = planError(current, "reject", { comment: "Not accepted" });
+      expect(error.message).toContain("acceptance");
+    }
   });
 
   test("confirm requires the user's confirmation", () => {
@@ -119,12 +151,12 @@ describe("planTransition", () => {
     ).toEqual({ comment: "Still on Friday?" });
   });
 
-  test("request_confirmation rejects a task awaiting acceptance and points at the board", () => {
+  test("request_confirmation rejects a task awaiting acceptance and points at reject_task", () => {
     const error = planError("acceptance", "request_confirmation", {
       question: "Ship on Friday?",
     });
     expect(error.message).toContain("acceptance");
-    expect(error.message).toContain("board");
+    expect(error.message).toContain("reject_task");
     expect(error.message).toContain("in-progress");
   });
 

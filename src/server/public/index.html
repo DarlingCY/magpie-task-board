@@ -175,6 +175,7 @@
         <div class="card-meta">
           <span class="card-project" hidden></span>
           <span class="comment-count" hidden></span>
+          <button class="card-reject" type="button" hidden>打回</button>
         </div>
       </article>
     </template>
@@ -369,11 +370,59 @@
           <button id="delete-task" class="btn danger" type="button" hidden>
             删除任务
           </button>
+          <button id="reject-task" class="btn danger" type="button" hidden>
+            打回
+          </button>
           <span class="spacer"></span>
           <button class="btn ghost" type="button" data-close-dialog="task-dialog">
             取消
           </button>
           <button id="save-task" class="btn primary" type="button">保存任务</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="reject-dialog" class="dialog dialog-small">
+      <form id="reject-form" novalidate>
+        <header class="dialog-header">
+          <div>
+            <p class="eyebrow">待验收</p>
+            <h2>打回任务</h2>
+          </div>
+          <button
+            class="icon-btn"
+            type="button"
+            data-close-dialog="reject-dialog"
+            aria-label="关闭"
+          >
+            ×
+          </button>
+        </header>
+        <div class="dialog-body">
+          <p class="reject-target">
+            将打回 <strong id="reject-target"></strong> 到「进行中」，以下评论会记录在任务里。
+          </p>
+          <label class="field">
+            <span class="field-label">打回原因</span>
+            <textarea
+              id="reject-comment"
+              rows="3"
+              required
+              placeholder="请填写打回原因，说明需要修改的内容…"
+            ></textarea>
+          </label>
+          <p id="reject-error" class="form-error" hidden></p>
+        </div>
+        <footer class="dialog-footer">
+          <span class="spacer"></span>
+          <button
+            class="btn ghost"
+            type="button"
+            data-close-dialog="reject-dialog"
+          >
+            取消
+          </button>
+          <button id="reject-submit" class="btn danger" type="submit">打回</button>
         </footer>
       </form>
     </dialog>

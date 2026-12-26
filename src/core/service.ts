@@ -222,8 +222,8 @@ export class TaskBoardService {
 
   /**
    * Enters work on a task: todo -> in-progress; in-progress is a no-op.
-   * Tasks in confirm or acceptance are rejected; only a human can move a task
-   * out of acceptance on the board.
+   * Tasks in confirm are rejected; tasks in acceptance must be rejected with
+   * rejectTask when the user rejects the delivered work.
    */
   async startTask(project: string | undefined, taskId: string): Promise<Task> {
     return this.#applyWorkflow(project, taskId, "start");
@@ -269,9 +269,23 @@ export class TaskBoardService {
   }
 
   /**
+   * Rejects delivered work and sends it back: acceptance -> in-progress. The
+   * required comment records why it was rejected and what needs changing, in
+   * the same write as the move. Other statuses are rejected.
+   */
+  async rejectTask(
+    project: string | undefined,
+    taskId: string,
+    comment: string,
+  ): Promise<Task> {
+    return this.#applyWorkflow(project, taskId, "reject", { comment });
+  }
+
+  /**
    * Completes a task after user acceptance: acceptance -> deleted, returning
    * the deleted task, only with `userConfirmed: true`. Acceptance without
-   * confirmation, in-progress, todo and confirm are rejected.
+   * confirmation, in-progress, todo and confirm are rejected; use rejectTask
+   * when the user rejects the delivered work instead.
    */
   async completeTask(
     project: string | undefined,

@@ -4,6 +4,7 @@ import { BoardError, type TaskStatus } from "./types.ts";
 export type WorkflowAction =
   | "start"
   | "submit"
+  | "reject"
   | "request_confirmation"
   | "confirm"
   | "complete";
@@ -16,7 +17,7 @@ export interface WorkflowContext {
   userConfirmed?: boolean;
   /** The concrete question/decision the user must answer (request_confirmation). */
   question?: string;
-  /** The user's confirmation answer or decision to record (confirm). */
+  /** The user's confirmation answer or decision to record (confirm), or the rejection reason (reject). */
   comment?: string;
 }
 
@@ -39,7 +40,7 @@ const AWAITING_USER =
   "Cannot complete a task waiting in confirm: the user has not confirmed yet. Wait for their answer, then call confirm_task with userConfirmed: true (confirm -> todo), start_task (todo -> in-progress), submit_task (in-progress -> acceptance), and finally complete_task with userConfirmed: true after the user accepts.";
 
 const COMPLETE_NEEDS_ACCEPTANCE =
-  "Cannot complete a task awaiting acceptance: the user has not accepted the delivered work yet. Wait for the user's acceptance confirmation, then call complete_task with userConfirmed: true; never assert userConfirmed on your own.";
+  "Cannot complete a task awaiting acceptance: the user has not accepted the delivered work yet. Wait for the user's acceptance confirmation, then call complete_task with userConfirmed: true; never assert userConfirmed on your own. If the user rejects the delivered work, call reject_task with the required comment to return it to in-progress instead.";
 
 const SUBMIT_NOT_STARTED =
   "Cannot submit a task that has not been started: call start_task first, then submit_task when the work is delivered for user acceptance.";
@@ -60,10 +61,16 @@ const CONFIRM_TASK_NEEDS_USER =
   "Cannot move a task out of confirm: the user has not confirmed yet. Wait for their answer, then call confirm_task with userConfirmed: true and, when useful, their answer as `comment`; never confirm on your own.";
 
 const ACCEPTANCE_CANNOT_START =
-  "Cannot start a task awaiting acceptance: it was delivered and is waiting for the user. Only a human can move it back to in-progress on the board if more work is needed.";
+  "Cannot start a task awaiting acceptance: it was delivered and is waiting for the user. If the user rejects the delivered work, call reject_task with the required comment to return it to in-progress; otherwise wait for acceptance.";
 
 const ACCEPTANCE_CANNOT_REQUEST_CONFIRMATION =
-  "Cannot request confirmation for a task awaiting acceptance: it was delivered and is waiting for the user. Only a human can move it back to in-progress on the board if more work is needed.";
+  "Cannot request confirmation for a task awaiting acceptance: it was delivered and is waiting for the user. If the user rejects the delivered work, call reject_task with the required comment to return it to in-progress; otherwise wait for acceptance.";
+
+const REJECT_NOT_IN_ACCEPTANCE =
+  "reject_task only applies to a task waiting in acceptance: todo tasks have not been delivered (use start_task then submit_task), in-progress tasks are already being worked on, and confirm tasks need confirm_task.";
+
+const REJECT_NEEDS_COMMENT =
+  "reject_task requires `comment`: explain why the delivered work was rejected and what needs changing; it is recorded as a task comment and moves the task back to in-progress.";
 
 /**
  * Plans an agent-intent transition on the task state machine. Pure: it reads
@@ -74,9 +81,11 @@ const ACCEPTANCE_CANNOT_REQUEST_CONFIRMATION =
  *   are rejected (acceptance points at the human board).
  * - submit: in-progress -> acceptance; acceptance -> no-op; todo points at
  *   start_task and confirm at confirm_task.
+ * - reject: acceptance -> in-progress with a required comment (the rejection
+ *   reason) recorded on the task; todo, confirm and in-progress are rejected.
  * - request_confirmation: todo/in-progress -> confirm; confirm stays confirm;
- *   acceptance is rejected (human board). `question` is required and is
- *   recorded as a comment.
+ *   acceptance is rejected (use reject_task if the user rejects delivery).
+ *   `question` is required and is recorded as a comment.
  * - confirm: confirm -> todo only, with `userConfirmed: true`; `comment`
  *   records the user's answer. This is the only way out of confirm.
  * - complete: acceptance -> delete only with `userConfirmed: true` (the user
@@ -104,6 +113,16 @@ export function planTransition(
         throw new BoardError("invalid", SUBMIT_NOT_STARTED);
       }
       throw new BoardError("invalid", SUBMIT_AWAITING_CONFIRM);
+    }
+    case "reject": {
+      if (current !== "acceptance") {
+        throw new BoardError("invalid", REJECT_NOT_IN_ACCEPTANCE);
+      }
+      const comment = context.comment?.trim();
+      if (!comment) {
+        throw new BoardError("invalid", REJECT_NEEDS_COMMENT);
+      }
+      return { status: "in-progress", comment };
     }
     case "request_confirmation": {
       if (current === "acceptance") {

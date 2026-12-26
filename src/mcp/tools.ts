@@ -38,7 +38,7 @@ const CONFIRM_GATE_NOTE =
   "`confirm` is a gate for a human decision, never a done state: get_board, add_comment and update_task still work there, and only confirm_task with userConfirmed: true moves it back to todo.";
 
 const INTENT_TOOLS_NOTE =
-  "Statuses change only through start_task, request_confirmation, confirm_task, submit_task and complete_task.";
+  "Statuses change only through start_task, request_confirmation, confirm_task, submit_task, reject_task and complete_task.";
 
 function textArg(args: Args, key: string, label = key): string {
   const value = args[key];
@@ -74,6 +74,17 @@ function requiredUserConfirmed(args: Args): true {
     );
   }
   return true;
+}
+
+function requiredRejectComment(args: Args): string {
+  const value = args.comment;
+  if (typeof value !== "string" || !value.trim()) {
+    throw new BoardError(
+      "invalid",
+      "reject_task requires `comment`: explain why the delivered work was rejected and what needs changing; it is recorded as a task comment.",
+    );
+  }
+  return value;
 }
 
 function optionalText(args: Args, key: string): string | undefined {
@@ -259,7 +270,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "start_task",
       title: "Start a task",
       description:
-        "Enter work on a task: todo -> in-progress (no-op when already in-progress). Rejects tasks in confirm (confirm_task first) and acceptance (delivered work; only the user can return it to in-progress on the board). " +
+        "Enter work on a task: todo -> in-progress (no-op when already in-progress). Rejects tasks in confirm (confirm_task first) and acceptance (delivered work; if the user rejects it, call reject_task with the required comment, otherwise wait for acceptance). " +
         INTENT_TOOLS_NOTE +
         " " +
         CONFIRM_GATE_NOTE,
@@ -294,7 +305,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "request_confirmation",
       title: "Request a user decision",
       description:
-        `Ask the user to decide: todo/in-progress -> confirm (a task already in confirm gets the new question as a comment). \`question\` is required and recorded as a comment: state the concrete question or options the user must answer. Use it only when blocked on a decision, never for finished work (use submit_task); rejects tasks in acceptance. ${INTENT_TOOLS_NOTE}`,
+        `Ask the user to decide: todo/in-progress -> confirm (a task already in confirm gets the new question as a comment). \`question\` is required and recorded as a comment: state the concrete question or options the user must answer. Use it only when blocked on a decision, never for finished work (use submit_task); rejects tasks in acceptance (use reject_task if the user rejects the delivered work). ${INTENT_TOOLS_NOTE}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -392,10 +403,40 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       },
     },
     {
+      name: "reject_task",
+      title: "Reject delivered work",
+      description:
+        `Send delivered work back for fixes: acceptance (待验收) -> in-progress (进行中). \`comment\` is required and recorded as a task comment in the same write: explain why the delivered work was rejected and what needs changing. Use it when the user rejects the delivered work or asks to send it back; the task, its earlier comments and screenshots stay on the board. Rejects todo, confirm and in-progress tasks; after the fixes call submit_task again. ${INTENT_TOOLS_NOTE}`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: PROJECT_SCHEMA,
+          taskId: TASK_ID_SCHEMA,
+          comment: {
+            type: "string",
+            description:
+              "Required rejection comment: why the delivered work was rejected and what needs changing; recorded as a task comment.",
+          },
+        },
+        required: ["taskId", "comment"],
+        additionalProperties: false,
+      },
+      annotations: {
+        destructiveHint: false,
+        openWorldHint: false,
+      },
+      handler: async (args) =>
+        service.rejectTask(
+          readProjectReference(args.project),
+          textArg(args, "taskId"),
+          requiredRejectComment(args),
+        ),
+    },
+    {
       name: "complete_task",
       title: "Complete an accepted task",
       description:
-        `Finish a task the user has accepted in acceptance (待验收): deletes the task and its comments from the board and returns the removed task with \`deleted: true\`. Requires \`userConfirmed: true\` only after the user explicitly accepts the delivered work; never assume acceptance. Rejects todo, confirm and in-progress, and rejects missing or false confirmation. Managed screenshots are removed only when this was their last reference. Use submit_task to deliver work for acceptance; delete_task is only when the user explicitly asks to delete a task. ${INTENT_TOOLS_NOTE}`,
+        `Finish a task the user has accepted in acceptance (待验收): deletes the task and its comments from the board and returns the removed task with \`deleted: true\`. Requires \`userConfirmed: true\` only after the user explicitly accepts the delivered work; never assume acceptance. If the user rejects the delivered work, call reject_task with the required comment instead. Rejects todo, confirm and in-progress, and rejects missing or false confirmation. Managed screenshots are removed only when this was their last reference. Use submit_task to deliver work for acceptance; delete_task is only when the user explicitly asks to delete a task. ${INTENT_TOOLS_NOTE}`,
       inputSchema: {
         type: "object",
         properties: {

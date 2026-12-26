@@ -440,6 +440,17 @@ async function handleApi(
 
     if (
       taskId &&
+      segments[3] === "reject" &&
+      segments.length === 4 &&
+      method === "POST"
+    ) {
+      const body = await readJsonBody(request);
+      const comment = typeof body.comment === "string" ? body.comment : "";
+      return json(await service.rejectTask(project, taskId, comment));
+    }
+
+    if (
+      taskId &&
       segments[3] === "comments" &&
       segments.length === 4 &&
       method === "POST"

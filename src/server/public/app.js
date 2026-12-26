@@ -25,12 +25,16 @@ const projectQuery = (id) => `?project=${encodeURIComponent(id ?? "")}`;
 const taskProjectId = (task) => task.projectId ?? state.selected;
 
 /**
- * Human board moves: confirm only leaves to todo, and acceptance is entered
- * only from in-progress. Staying in the same column is always allowed so
- * tasks can be reordered, and leaving acceptance is not restricted further.
+ * Human board moves: confirm only leaves to todo, acceptance is entered only
+ * from in-progress, and acceptance leaves only through the reject action with
+ * a comment. Staying in the same column is always allowed so tasks can be
+ * reordered and edited.
  */
 function moveBlockReason(from, to) {
   if (!from || from === to) return null;
+  if (from === "acceptance") {
+    return "待验收任务请使用「打回」并填写评论退回进行中";
+  }
   if (from === "confirm" && to !== "todo") {
     return "待确认任务确认后只能转为待办";
   }
@@ -599,7 +603,18 @@ function renderCard(task) {
     projectLabel.title = task.projectName;
   }
 
-  if (projectLabel.hidden && comments.hidden) {
+  const reject = card.querySelector(".card-reject");
+  if (task.status === "acceptance") {
+    reject.hidden = false;
+    reject.title = "打回任务";
+    reject.setAttribute("aria-label", `打回任务 ${task.title}`);
+    reject.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openRejectDialog(task, projectId);
+    });
+  }
+
+  if (projectLabel.hidden && comments.hidden && reject.hidden) {
     card.querySelector(".card-meta").hidden = true;
   }
 
@@ -612,6 +627,7 @@ function renderCard(task) {
     openTaskDialog(task);
   });
   card.addEventListener("keydown", (event) => {
+    if (event.target !== card) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       openTaskDialog(task);
@@ -1223,6 +1239,7 @@ function openTaskDialog(task, defaultStatus = "todo") {
   }
   $("#task-error").hidden = true;
   $("#delete-task").hidden = !task;
+  $("#reject-task").hidden = !task || task.status !== "acceptance";
   $("#comments-section").hidden = !task;
   $("#comment-body").value = "";
   $("#comment-list").replaceChildren();
@@ -1433,6 +1450,57 @@ async function deleteCurrentTask() {
     await refreshAfterMutation();
   } catch (error) {
     showToast(error.message, true);
+  }
+}
+
+const rejectState = { task: null, projectId: null };
+
+function openRejectDialog(task, projectId) {
+  rejectState.task = task;
+  rejectState.projectId = projectId;
+  $("#reject-target").textContent = `${task.id} · ${task.title}`;
+  $("#reject-comment").value = "";
+  $("#reject-error").hidden = true;
+  $("#reject-submit").disabled = false;
+  const dialog = $("#reject-dialog");
+  if (!dialog.open) dialog.showModal();
+  $("#reject-comment").focus();
+}
+
+async function submitReject(event) {
+  event?.preventDefault();
+  const task = rejectState.task;
+  const projectId = rejectState.projectId;
+  if (!task || !projectId) return;
+  const input = $("#reject-comment");
+  const box = $("#reject-error");
+  const comment = input.value.trim();
+  if (!comment) {
+    box.textContent = "请填写打回原因。";
+    box.hidden = false;
+    input.focus();
+    return;
+  }
+  const submit = $("#reject-submit");
+  if (submit.disabled) return;
+  submit.disabled = true;
+  box.hidden = true;
+  try {
+    await api(
+      `/api/tasks/${encodeURIComponent(task.id)}/reject${projectQuery(projectId)}`,
+      { method: "POST", body: { comment } },
+    );
+    const dialog = $("#reject-dialog");
+    if (dialog.open) dialog.close();
+    const taskDialog = $("#task-dialog");
+    if (taskDialog.open) taskDialog.close();
+    showToast("任务已打回进行中");
+    await refreshAfterMutation();
+  } catch (error) {
+    box.textContent = error.message;
+    box.hidden = false;
+  } finally {
+    submit.disabled = false;
   }
 }
 
@@ -1686,6 +1754,18 @@ function bindEvents() {
   $("#browse-project").addEventListener("click", pickProjectDirectory);
   $("#task-form").addEventListener("submit", saveTask);
   $("#delete-task").addEventListener("click", deleteCurrentTask);
+  $("#reject-task").addEventListener("click", () => {
+    const projectId = state.editingProject ?? state.selected;
+    const task = findTask(state.editingTaskId, projectId);
+    if (!task) return;
+    openRejectDialog(task, taskProjectId(task));
+  });
+  $("#reject-form").addEventListener("submit", submitReject);
+  $("#reject-dialog").addEventListener("close", () => {
+    if ($("#reject-dialog").open) return;
+    rejectState.task = null;
+    rejectState.projectId = null;
+  });
   $("#add-comment").addEventListener("click", addComment);
   $("#project-form").addEventListener("submit", addProject);
   for (const form of [$("#task-form"), $("#project-form")]) {
