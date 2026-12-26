@@ -24,7 +24,11 @@ export function commentIdFor(
 }
 
 export function normalizeStatusHeading(heading: string): TaskStatus | null {
-  if (heading.replace(/\s+/g, "") === "待确认") return "confirm";
+  const compact = heading.replace(/\s+/g, "");
+  if (compact === "待确认") return "confirm";
+  if (compact === "待办") return "todo";
+  if (compact === "进行中" || compact === "处理中") return "in-progress";
+  if (compact === "待验收") return "acceptance";
   const key = heading
     .trim()
     .toLowerCase()
@@ -40,6 +44,14 @@ export function normalizeStatusHeading(heading: string): TaskStatus | null {
     key === "pendingconfirmation"
   ) {
     return "confirm";
+  }
+  if (
+    key === "acceptance" ||
+    key === "awaitingacceptance" ||
+    key === "needsacceptance" ||
+    key === "pendingacceptance"
+  ) {
+    return "acceptance";
   }
   return null;
 }

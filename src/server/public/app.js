@@ -3,6 +3,7 @@ const STATUS_LABELS = {
   confirm: "待确认",
   todo: "待办",
   "in-progress": "进行中",
+  acceptance: "待验收",
 };
 const PRIORITY_LABELS = { none: "无", low: "低", medium: "中", high: "高" };
 
@@ -22,6 +23,22 @@ const state = {
 const $ = (selector) => document.querySelector(selector);
 const projectQuery = (id) => `?project=${encodeURIComponent(id ?? "")}`;
 const taskProjectId = (task) => task.projectId ?? state.selected;
+
+/**
+ * Human board moves: confirm only leaves to todo, and acceptance is entered
+ * only from in-progress. Staying in the same column is always allowed so
+ * tasks can be reordered, and leaving acceptance is not restricted further.
+ */
+function moveBlockReason(from, to) {
+  if (!from || from === to) return null;
+  if (from === "confirm" && to !== "todo") {
+    return "待确认任务确认后只能转为待办";
+  }
+  if (to === "acceptance" && from !== "in-progress") {
+    return "只有进行中的任务可以移入待验收";
+  }
+  return null;
+}
 
 const TOKEN =
   document.querySelector('meta[name="taskboard-token"]')?.content ?? "";
@@ -440,14 +457,17 @@ function renderColumn(column) {
   const count = document.createElement("span");
   count.className = "count";
   count.textContent = String(column.tasks.length);
-  const add = document.createElement("button");
-  add.type = "button";
-  add.className = "icon-btn column-add";
-  add.dataset.addStatus = column.status;
-  add.title = `添加任务到${title.textContent}`;
-  add.setAttribute("aria-label", `添加任务到${title.textContent}`);
-  add.textContent = "+";
-  header.append(dot, title, count, add);
+  header.append(dot, title, count);
+  if (column.status !== "acceptance") {
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "icon-btn column-add";
+    add.dataset.addStatus = column.status;
+    add.title = `添加任务到${title.textContent}`;
+    add.setAttribute("aria-label", `添加任务到${title.textContent}`);
+    add.textContent = "+";
+    header.append(add);
+  }
 
   const cards = document.createElement("div");
   cards.className = "cards";
@@ -462,7 +482,7 @@ function renderColumn(column) {
 
   section.addEventListener("dragover", (event) => {
     if (!state.dragId) return;
-    if (state.dragStatus === "confirm" && column.status === "in-progress") {
+    if (moveBlockReason(state.dragStatus, column.status)) {
       event.dataTransfer.dropEffect = "none";
       return;
     }
@@ -485,8 +505,9 @@ function renderColumn(column) {
     if (!projectId) return;
     const draggedStatus =
       state.dragStatus ?? findTask(drag.taskId, projectId)?.status;
-    if (draggedStatus === "confirm" && column.status === "in-progress") {
-      showToast("待确认任务确认后只能转为待办", true);
+    const blockReason = moveBlockReason(draggedStatus, column.status);
+    if (blockReason) {
+      showToast(blockReason, true);
       return;
     }
     const position = dropPosition(cards, event.clientY, projectId);
@@ -1179,8 +1200,11 @@ function openTaskDialog(task, defaultStatus = "todo") {
   $("#task-title").value = task?.title ?? "";
   const statusSelect = $("#task-status");
   statusSelect.value = task?.status ?? defaultStatus;
-  const option = statusSelect.querySelector('option[value="in-progress"]');
-  if (option) option.disabled = task?.status === "confirm";
+  for (const option of statusSelect.options) {
+    option.disabled = creating
+      ? option.value === "acceptance"
+      : moveBlockReason(task.status, option.value) !== null;
+  }
   $("#task-priority").value = task?.priority ?? "none";
   $("#task-description").value = task?.description ?? "";
   const projectField = $("#task-project-field");

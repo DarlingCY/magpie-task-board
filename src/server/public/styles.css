@@ -363,11 +363,12 @@ code {
 
 .board {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(200px, 1fr));
   gap: 16px;
   height: 100%;
   min-height: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
   padding: 8px 12px 20px;
 }
 
@@ -402,6 +403,11 @@ code {
 
 .column[data-status="in-progress"] .column-dot {
   border-color: var(--amber);
+}
+
+.column[data-status="acceptance"] .column-dot {
+  border-color: var(--green);
+  background: var(--green-soft);
 }
 
 .column-title {
@@ -913,6 +919,11 @@ code {
 
 .status-dot[data-status="in-progress"] {
   border-color: var(--amber);
+}
+
+.status-dot[data-status="acceptance"] {
+  border-color: var(--green);
+  background: var(--green-soft);
 }
 
 input[type="text"],

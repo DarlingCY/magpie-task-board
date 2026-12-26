@@ -194,7 +194,7 @@ async function list(args: ParsedArgs): Promise<void> {
     const counts = project.counts;
     console.log(
       `${project.id.padEnd(28)} ${project.name}  ` +
-        `[${counts.confirm}/${counts.todo}/${counts["in-progress"]}]`,
+        `[${counts.confirm}/${counts.todo}/${counts["in-progress"]}/${counts.acceptance}]`,
     );
   }
 }

@@ -13,6 +13,7 @@ import {
 } from "../src/core/assets.ts";
 import { BoardStore } from "../src/core/store.ts";
 import { BoardError } from "../src/core/types.ts";
+import { planTransition } from "../src/core/workflow.ts";
 import { cleanup, tempDir } from "./helpers.ts";
 
 const NOW = "2026-12-08T12:00:00.000Z";
@@ -224,6 +225,147 @@ Explain the API.
     const board = await store.read();
     expect(board.tasks).toHaveLength(10);
     expect(new Set(board.tasks.map((task) => task.id)).size).toBe(10);
+  });
+
+  test("workflow transitions keep hand formatting on no-ops and append to the target column", async () => {
+    const store = await makeStore();
+    const handWritten = [
+      "# Hand Board",
+      "",
+      "## In Progress",
+      "",
+      "### First",
+      "- id: `TASK-1`",
+      "",
+      "### Second",
+      "- id: `TASK-2`",
+      "",
+      "## 待验收",
+      "",
+      "### Existing",
+      "- id: `TASK-3`",
+      "",
+    ].join("\n");
+    await writeFile(store.filePath, handWritten, "utf8");
+
+    const noop = await store.applyTransition("TASK-3", (status) =>
+      planTransition(status, "submit"),
+    );
+    expect(noop.status).toBe("acceptance");
+    expect(await readFile(store.filePath, "utf8")).toBe(handWritten);
+
+    const [first, second] = await Promise.all([
+      store.applyTransition("TASK-1", (status) =>
+        planTransition(status, "submit"),
+      ),
+      store.applyTransition("TASK-2", (status) =>
+        planTransition(status, "submit"),
+      ),
+    ]);
+    expect([first.status, second.status]).toEqual(["acceptance", "acceptance"]);
+    const board = await store.read();
+    expect(board.tasks.map((task) => task.status)).toEqual([
+      "acceptance",
+      "acceptance",
+      "acceptance",
+    ]);
+    expect(board.tasks[0]!.id).toBe("TASK-3");
+    expect(board.tasks.slice(1).map((task) => task.id).sort()).toEqual([
+      "TASK-1",
+      "TASK-2",
+    ]);
+
+    const afterMove = await readFile(store.filePath, "utf8");
+    const again = await store.applyTransition("TASK-1", (status) =>
+      planTransition(status, "submit"),
+    );
+    expect(again.status).toBe("acceptance");
+    expect(await readFile(store.filePath, "utf8")).toBe(afterMove);
+  });
+
+  test("applyTransition records a status change and its comment in one write", async () => {
+    const store = await makeStore();
+    const task = await store.createTask({ title: "Decision" });
+
+    const parked = await store.applyTransition(task.id, (status) =>
+      planTransition(status, "request_confirmation", {
+        question: "Ship on Friday?",
+      }),
+    );
+    expect(parked.status).toBe("confirm");
+    expect(parked.comments.map((comment) => comment.body)).toEqual([
+      "Ship on Friday?",
+    ]);
+
+    const confirmed = await store.applyTransition(task.id, (status) =>
+      planTransition(status, "confirm", {
+        userConfirmed: true,
+        comment: "Yes, ship it",
+      }),
+    );
+    expect(confirmed.status).toBe("todo");
+    expect(confirmed.comments.map((comment) => comment.body)).toEqual([
+      "Ship on Friday?",
+      "Yes, ship it",
+    ]);
+    const stored = await store.readTask(task.id);
+    expect(stored.status).toBe("todo");
+    expect(stored.comments).toHaveLength(2);
+  });
+
+  test("complete deletes an acceptance task and sweeps only last-referenced screenshots", async () => {
+    const store = await makeStore();
+    await store.init("Acceptance delete");
+    const dir = store.directory;
+    const [asset] = await saveClipboardAssets(dir, [{ bytes: PNG }], {
+      surface: "description",
+      now: () => NOW,
+    });
+    const file = join(dir, asset!.path);
+    const first = await store.createTask({
+      title: "First",
+      description: `![shot](${asset!.path})`,
+    });
+    const second = await store.createTask({
+      title: "Second",
+      description: `![shot](${asset!.path})`,
+    });
+    for (const task of [first, second]) {
+      await store.applyTransition(task.id, (status) =>
+        planTransition(status, "start"),
+      );
+      await store.applyTransition(task.id, (status) =>
+        planTransition(status, "submit"),
+      );
+    }
+
+    const before = await readFile(store.filePath, "utf8");
+    await expect(
+      store.applyTransition(first.id, (status) =>
+        planTransition(status, "complete"),
+      ),
+    ).rejects.toThrow("userConfirmed");
+    expect(await readFile(store.filePath, "utf8")).toBe(before);
+    expect(await stat(file).catch(() => null)).not.toBeNull();
+
+    const deleted = await store.applyTransition(first.id, (status) =>
+      planTransition(status, "complete", { userConfirmed: true }),
+    );
+    expect(deleted.id).toBe(first.id);
+    expect(deleted.status).toBe("acceptance");
+    expect((await store.read()).tasks.map((task) => task.id)).toEqual([
+      second.id,
+    ]);
+    expect(await stat(file).catch(() => null)).not.toBeNull();
+    expect(await readClipboardAssetManifest(dir)).toHaveLength(1);
+
+    const last = await store.applyTransition(second.id, (status) =>
+      planTransition(status, "complete", { userConfirmed: true }),
+    );
+    expect(last.id).toBe(second.id);
+    expect((await store.read()).tasks).toEqual([]);
+    expect(await stat(file).catch(() => null)).toBeNull();
+    expect(await readClipboardAssetManifest(dir)).toEqual([]);
   });
 
   test("preserves hand-written title, intro and tasks", async () => {

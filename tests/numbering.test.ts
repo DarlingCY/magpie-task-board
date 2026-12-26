@@ -147,9 +147,19 @@ describe("task numbering", () => {
     });
     const running = await service.createTask(undefined, { title: "Four" });
     await service.startTask(undefined, running.id);
-    expect((await service.completeTask(undefined, running.id)).id).toBe(
-      "202612230004",
+    const submitted = await service.submitTask(undefined, running.id);
+    expect(submitted.status).toBe("acceptance");
+    expect((await service.submitTask(undefined, running.id)).status).toBe(
+      "acceptance",
     );
+    await expect(
+      service.completeTask(undefined, running.id),
+    ).rejects.toBeInstanceOf(BoardError);
+    const completed = await service.completeTask(undefined, running.id, {
+      userConfirmed: true,
+    });
+    expect(completed.id).toBe("202612230004");
+    expect(completed.status).toBe("acceptance");
     expect((await service.createTask(undefined, { title: "Five" })).id).toBe(
       "202612230005",
     );
@@ -381,9 +391,12 @@ console.log(JSON.stringify({ ids }));
     expect(moved.id).toBe("202612230001");
     const comment = await service.addComment(undefined, created.id, "Note");
     expect(comment.id.startsWith("c_")).toBe(true);
-    const completed = await service.completeTask(undefined, created.id);
-    expect(completed.id).toBe("202612230001");
-    expect((await service.getBoard()).columns.flatMap((column) => column.tasks)).toEqual([]);
+    const submitted = await service.submitTask(undefined, created.id);
+    expect(submitted.id).toBe("202612230001");
+    expect(submitted.status).toBe("acceptance");
+    const finalView = await service.getBoard();
+    expect(finalView.columns[3]!.tasks).toEqual([submitted]);
+    expect(submitted.comments[0]!.id).toBe(comment.id);
   });
 
   test("recognizes only well-formed date ids", () => {

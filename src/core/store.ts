@@ -24,10 +24,20 @@ import {
   serializeBoard,
 } from "./markdown.ts";
 import { commentIdFor, oneLine } from "./ids.ts";
+import type { TransitionPlan } from "./workflow.ts";
 
 const LOCK_STALE_MS = 30_000;
 const LOCK_TIMEOUT_MS = 5_000;
 const DEFAULT_TITLE = "Task Board";
+
+const CONFIRM_TO_TODO_ONLY =
+  "待确认任务确认后只能转为待办：请先确认并转为待办，再开始执行。";
+
+const ACCEPTANCE_FROM_IN_PROGRESS_ONLY =
+  "只有进行中的任务可以移入待验收（acceptance）：任务需先处于进行中（in-progress）并交付后才能等待验收。";
+
+const CANNOT_CREATE_IN_ACCEPTANCE =
+  "任务不能直接创建在待验收（acceptance）列：请先创建到待办或进行中（in-progress），交付后再移入待验收。";
 
 export interface BoardStoreOptions {
   now?: () => string;
@@ -119,6 +129,9 @@ export class BoardStore {
     if (input.status !== undefined && !isTaskStatus(input.status)) {
       throw new BoardError("invalid", `Unknown status: ${String(input.status)}`);
     }
+    if (input.status === "acceptance") {
+      throw new BoardError("invalid", CANNOT_CREATE_IN_ACCEPTANCE);
+    }
     if (input.priority !== undefined && !isTaskPriority(input.priority)) {
       throw new BoardError("invalid", `Unknown priority: ${String(input.priority)}`);
     }
@@ -162,6 +175,9 @@ export class BoardStore {
     return this.#transaction(
       (board) => {
         const task = findTask(board, taskId);
+        if (patch.status !== undefined) {
+          assertStatusChangeAllowed(task.status, patch.status);
+        }
         if (patch.title !== undefined) task.title = oneLine(patch.title);
         if (patch.description !== undefined) {
           task.description = normalizeBody(patch.description);
@@ -186,24 +202,8 @@ export class BoardStore {
 
     return this.#transaction((board) => {
       const task = findTask(board, taskId);
-      board.tasks.splice(board.tasks.indexOf(task), 1);
-      task.status = status;
-
-      const targetGroup = board.tasks.filter((item) => item.status === status);
-      const clamped =
-        position === undefined || !Number.isFinite(position)
-          ? targetGroup.length
-          : Math.max(0, Math.min(Math.trunc(position), targetGroup.length));
-
-      if (clamped >= targetGroup.length) {
-        const last = targetGroup.at(-1);
-        const index = last ? board.tasks.indexOf(last) + 1 : board.tasks.length;
-        board.tasks.splice(index, 0, task);
-      } else {
-        const index = board.tasks.indexOf(targetGroup[clamped]!);
-        board.tasks.splice(index, 0, task);
-      }
-
+      assertStatusChangeAllowed(task.status, status);
+      placeTaskInStatus(board, task, status, position);
       task.updatedAt = this.#now();
       return task;
     }, { createIfMissing: false });
@@ -220,6 +220,49 @@ export class BoardStore {
     );
   }
 
+  /**
+   * Applies a workflow plan computed from the task's current status inside the
+   * board write lock, so concurrent transitions never act on a stale status.
+   * An empty plan changes nothing and leaves the file untouched. A deletion
+   * plan removes the task and then sweeps managed screenshots whose last
+   * reference disappeared.
+   */
+  async applyTransition(
+    taskId: string,
+    plan: (status: TaskStatus) => TransitionPlan,
+  ): Promise<Task> {
+    const result = await this.#transaction(
+      (board) => {
+        const task = findTask(board, taskId);
+        const next = plan(task.status);
+        if (next.delete) {
+          board.tasks.splice(board.tasks.indexOf(task), 1);
+          return { task, changed: true, deleted: true };
+        }
+        const { status = task.status, comment } = next;
+        if (status === task.status && comment === undefined) {
+          return { task, changed: false, deleted: false };
+        }
+        assertStatusChangeAllowed(task.status, status);
+        const now = this.#now();
+        if (comment !== undefined) {
+          const body = normalizeBody(comment);
+          if (!body) throw new BoardError("invalid", "Comment body is required.");
+          appendComment(task, body, now);
+        }
+        if (status !== task.status) placeTaskInStatus(board, task, status);
+        task.updatedAt = now;
+        return { task, changed: true, deleted: false };
+      },
+      {
+        createIfMissing: false,
+        shouldWrite: ({ changed }) => changed,
+        sweepAssets: ({ deleted }) => deleted,
+      },
+    );
+    return result.task;
+  }
+
   /** Reads one task by id; throws not_found when the board or task is missing. */
   async readTask(taskId: string): Promise<Task> {
     return findTask(await this.read(), taskId);
@@ -232,15 +275,7 @@ export class BoardStore {
     return this.#transaction((board) => {
       const task = findTask(board, taskId);
       const now = this.#now();
-      const usedIds = new Set(task.comments.map((item) => item.id));
-      let id = commentIdFor(task.id, task.comments.length, now, text);
-      if (usedIds.has(id)) {
-        let suffix = 2;
-        while (usedIds.has(`${id}-${suffix}`)) suffix += 1;
-        id = `${id}-${suffix}`;
-      }
-      const comment: Comment = { id, createdAt: now, body: text };
-      task.comments.push(comment);
+      const comment = appendComment(task, text, now);
       task.updatedAt = now;
       return comment;
     }, { createIfMissing: false });
@@ -265,7 +300,11 @@ export class BoardStore {
 
   async #transaction<T>(
     mutate: (board: Board) => T | Promise<T>,
-    options: { createIfMissing?: boolean; sweepAssets?: boolean } = {},
+    options: {
+      createIfMissing?: boolean;
+      sweepAssets?: boolean | ((result: T) => boolean);
+      shouldWrite?: (result: T) => boolean;
+    } = {},
   ): Promise<T> {
     await mkdir(this.directory, { recursive: true });
     return this.#withLock(async () => {
@@ -281,9 +320,14 @@ export class BoardStore {
           ? createEmptyBoard(this.#defaultTitle())
           : parseBoard(text, { now: this.#now() });
       const result = await mutate(board);
+      if (options.shouldWrite && !options.shouldWrite(result)) return result;
       const next = serializeBoard(board);
       if (next !== text) await this.#writeAtomic(next);
-      if (options.sweepAssets && text !== null) {
+      const sweepAssets =
+        typeof options.sweepAssets === "function"
+          ? options.sweepAssets(result)
+          : options.sweepAssets;
+      if (sweepAssets && text !== null) {
         // The board is persisted; re-read it so the cleanup pass judges the
         // stored references, and keep it inside the same lock so no write can
         // add a reference between the check and the unlink.
@@ -366,6 +410,66 @@ function findTask(board: Board, taskId: string): Task {
   const task = board.tasks.find((item) => item.id === taskId);
   if (!task) throw new BoardError("not_found", `Task ${taskId} not found.`);
   return task;
+}
+
+/**
+ * Human-board status rules: a task in confirm leaves confirm only to todo,
+ * and acceptance is entered only from in-progress (staying in the same column
+ * is always allowed so tasks can be edited and reordered).
+ */
+function assertStatusChangeAllowed(
+  current: TaskStatus,
+  next: TaskStatus,
+): void {
+  if (current === next) return;
+  if (current === "confirm" && next !== "todo") {
+    throw new BoardError("invalid", CONFIRM_TO_TODO_ONLY);
+  }
+  if (next === "acceptance" && current !== "in-progress") {
+    throw new BoardError("invalid", ACCEPTANCE_FROM_IN_PROGRESS_ONLY);
+  }
+}
+
+/**
+ * Moves a task to its target column, appending it to the end of that group
+ * when no position is given, or inserting it at `position`.
+ */
+function placeTaskInStatus(
+  board: Board,
+  task: Task,
+  status: TaskStatus,
+  position?: number,
+): void {
+  board.tasks.splice(board.tasks.indexOf(task), 1);
+  task.status = status;
+
+  const targetGroup = board.tasks.filter((item) => item.status === status);
+  const clamped =
+    position === undefined || !Number.isFinite(position)
+      ? targetGroup.length
+      : Math.max(0, Math.min(Math.trunc(position), targetGroup.length));
+
+  if (clamped >= targetGroup.length) {
+    const last = targetGroup.at(-1);
+    const index = last ? board.tasks.indexOf(last) + 1 : board.tasks.length;
+    board.tasks.splice(index, 0, task);
+  } else {
+    const index = board.tasks.indexOf(targetGroup[clamped]!);
+    board.tasks.splice(index, 0, task);
+  }
+}
+
+function appendComment(task: Task, body: string, now: string): Comment {
+  const usedIds = new Set(task.comments.map((item) => item.id));
+  let id = commentIdFor(task.id, task.comments.length, now, body);
+  if (usedIds.has(id)) {
+    let suffix = 2;
+    while (usedIds.has(`${id}-${suffix}`)) suffix += 1;
+    id = `${id}-${suffix}`;
+  }
+  const comment: Comment = { id, createdAt: now, body };
+  task.comments.push(comment);
+  return comment;
 }
 
 function normalizeBody(value: string): string {

@@ -1,7 +1,7 @@
 {
   "name": "magpie-task-board",
   "version": "0.1.7",
-  "description": "Project-local TaskBoard.md task board with a Magpie sidebar page, Awaiting Confirmation / To Do / In Progress columns, comments, and an MCP server registered by the Library plugin",
+  "description": "Project-local TaskBoard.md task board with a Magpie sidebar page, Awaiting Confirmation / To Do / In Progress / Awaiting Acceptance columns, comments, and an MCP server registered by the Library plugin",
   "type": "module",
   "main": "./index.mjs",
   "license": "MIT",
@@ -39,8 +39,8 @@
   "magpie": {
     "name": "Task Board",
     "summary": {
-      "en": "Project TaskBoard.md boards in magpie's sidebar: To Do, In Progress, Done, with comments.",
-      "zh": "在 magpie 侧栏打开项目的 TaskBoard.md 看板：待办、进行中、完成，支持评论。"
+      "en": "Project TaskBoard.md boards in magpie's sidebar: Awaiting Confirmation, To Do, In Progress, Awaiting Acceptance, with comments.",
+      "zh": "在 magpie 侧栏打开项目的 TaskBoard.md 看板：待确认、待办、进行中、待验收，支持评论。"
     },
     "page": {
       "title": "Task Board",

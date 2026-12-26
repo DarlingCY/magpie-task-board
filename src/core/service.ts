@@ -60,8 +60,10 @@ export interface ConfirmTaskOptions {
   comment?: string;
 }
 
-const CONFIRM_TO_TODO_ONLY =
-  "待确认任务确认后只能转为待办：请先确认并转为待办，再开始执行。";
+export interface CompleteTaskOptions {
+  /** True only when the user accepted the delivered work. */
+  userConfirmed?: boolean;
+}
 
 /**
  * Shared application layer used by the MCP server and the local web UI.
@@ -201,9 +203,6 @@ export class TaskBoardService {
     patch: TaskPatch,
   ): Promise<Task> {
     const store = await this.#existingStore(project);
-    if (patch.status !== undefined) {
-      await this.#rejectConfirmToInProgress(store, taskId, patch.status);
-    }
     return store.updateTask(taskId, patch);
   }
 
@@ -214,7 +213,6 @@ export class TaskBoardService {
     position?: number,
   ): Promise<Task> {
     const store = await this.#existingStore(project);
-    await this.#rejectConfirmToInProgress(store, taskId, status);
     return store.moveTask(taskId, status, position);
   }
 
@@ -224,7 +222,8 @@ export class TaskBoardService {
 
   /**
    * Enters work on a task: todo -> in-progress; in-progress is a no-op.
-   * A task waiting in confirm is rejected: confirm_task first (confirm -> todo).
+   * Tasks in confirm or acceptance are rejected; only a human can move a task
+   * out of acceptance on the board.
    */
   async startTask(project: string | undefined, taskId: string): Promise<Task> {
     return this.#applyWorkflow(project, taskId, "start");
@@ -232,7 +231,8 @@ export class TaskBoardService {
 
   /**
    * Parks a task on a human decision: todo/in-progress -> confirm, recording
-   * the required question as a comment. A task already in confirm stays there.
+   * the required question as a comment. A task already in confirm stays there;
+   * a task in acceptance is rejected.
    */
   async requestConfirmation(
     project: string | undefined,
@@ -259,9 +259,28 @@ export class TaskBoardService {
     });
   }
 
-  /** Delivers a task: in-progress -> deleted, returning the deleted task. */
-  async completeTask(project: string | undefined, taskId: string): Promise<Task> {
-    return this.#applyWorkflow(project, taskId, "complete");
+  /**
+   * Submits delivered work for acceptance: in-progress -> acceptance.
+   * Repeating it on an acceptance task is a no-op; todo and confirm are
+   * rejected with the next step to call.
+   */
+  async submitTask(project: string | undefined, taskId: string): Promise<Task> {
+    return this.#applyWorkflow(project, taskId, "submit");
+  }
+
+  /**
+   * Completes a task after user acceptance: acceptance -> deleted, returning
+   * the deleted task, only with `userConfirmed: true`. Acceptance without
+   * confirmation, in-progress, todo and confirm are rejected.
+   */
+  async completeTask(
+    project: string | undefined,
+    taskId: string,
+    options: CompleteTaskOptions = {},
+  ): Promise<Task> {
+    return this.#applyWorkflow(project, taskId, "complete", {
+      userConfirmed: options.userConfirmed,
+    });
   }
 
   async addComment(
@@ -280,18 +299,6 @@ export class TaskBoardService {
     return (await this.#existingStore(project)).deleteComment(taskId, commentId);
   }
 
-  async #rejectConfirmToInProgress(
-    store: BoardStore,
-    taskId: string,
-    status: TaskStatus,
-  ): Promise<void> {
-    if (status !== "in-progress") return;
-    const task = await store.readTask(taskId);
-    if (task.status === "confirm") {
-      throw new BoardError("invalid", CONFIRM_TO_TODO_ONLY);
-    }
-  }
-
   async #applyWorkflow(
     project: string | undefined,
     taskId: string,
@@ -299,16 +306,9 @@ export class TaskBoardService {
     context: WorkflowContext = {},
   ): Promise<Task> {
     const store = await this.#existingStore(project);
-    const task = await store.readTask(taskId);
-    const plan = planTransition(task.status, action, context);
-    if (plan.delete) return store.deleteTask(taskId);
-    const comment =
-      plan.comment === undefined ? null : await store.addComment(taskId, plan.comment);
-    if (plan.status !== undefined && plan.status !== task.status) {
-      return store.moveTask(taskId, plan.status);
-    }
-    if (comment) return { ...task, comments: [...task.comments, comment] };
-    return task;
+    return store.applyTransition(taskId, (status) =>
+      planTransition(status, action, context),
+    );
   }
 
   #store(directory: string): BoardStore {

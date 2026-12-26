@@ -87,10 +87,26 @@ describe("MCP protocol", () => {
       "magpie-task-board",
     );
     expect(String(result.instructions)).toContain("start_task");
+    expect(String(result.instructions)).toContain("request_confirmation");
     expect(String(result.instructions)).toContain("confirm_task");
+    expect(String(result.instructions)).toContain("submit_task");
+    expect(String(result.instructions)).toContain("complete_task");
+    expect(String(result.instructions)).toContain("userConfirmed");
+    expect(String(result.instructions)).toContain("acceptance");
 
     const list = await handler({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    const tools = (list!.result as { tools: Array<{ name: string }> }).tools;
+    const tools = (
+      list!.result as {
+        tools: Array<{
+          name: string;
+          annotations?: {
+            destructiveHint?: boolean;
+            idempotentHint?: boolean;
+            openWorldHint?: boolean;
+          };
+        }>;
+      }
+    ).tools;
     expect(tools.map((tool) => tool.name)).toEqual([
       "list_projects",
       "get_board",
@@ -102,8 +118,20 @@ describe("MCP protocol", () => {
       "start_task",
       "request_confirmation",
       "confirm_task",
+      "submit_task",
       "complete_task",
     ]);
+
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+    expect(byName.get("submit_task")!.annotations).toEqual({
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(byName.get("complete_task")!.annotations).toEqual({
+      destructiveHint: true,
+      openWorldHint: false,
+    });
   });
 
   test("ignores notifications and rejects unknown tools", async () => {
@@ -392,12 +420,17 @@ describe("MCP task workflow", () => {
     expect(waiting.status).toBe("confirm");
   });
 
-  test("complete_task deletes an in-progress task and echoes the summary", async () => {
-    const { handler } = await makeHandler();
+  test("submit_task moves an in-progress task to acceptance and echoes the summary", async () => {
+    const { handler, root } = await makeHandler();
     const task = await created(handler, "Deliver it");
     await callTool(handler, "start_task", { taskId: task.id });
+    const commented = await callTool(handler, "add_comment", {
+      taskId: task.id,
+      body: "Ready for review",
+    });
+    expect(commented.isError).toBe(false);
 
-    const done = await callTool(handler, "complete_task", {
+    const done = await callTool(handler, "submit_task", {
       taskId: task.id,
       summary: "Shipped in 0.2.0",
     });
@@ -407,31 +440,62 @@ describe("MCP task workflow", () => {
       task: Task;
       summary: string;
     };
-    expect(result.deleted).toBe(true);
+    expect(result.deleted).toBe(false);
     expect(result.task.id).toBe(task.id);
-    expect(result.task.status).toBe("in-progress");
+    expect(result.task.status).toBe("acceptance");
     expect(result.summary).toBe("Shipped in 0.2.0");
+    expect(result.task.comments.at(-1)!.body).toBe("Ready for review");
+    expect(await Bun.file(join(root, "TaskBoard.md")).text()).not.toContain(
+      "Shipped in 0.2.0",
+    );
 
     const view = (await callTool(handler, "get_board")).data as BoardView;
-    expect(view.columns.flatMap((column) => column.tasks)).toHaveLength(0);
-    const echoed: { task: Task } = JSON.parse(done.text);
-    expect(echoed.task.comments).toEqual([]);
+    expect(view.columns[2]!.tasks).toHaveLength(0);
+    expect(view.columns[3]!.status).toBe("acceptance");
+    expect(view.columns[3]!.tasks).toHaveLength(1);
+    expect(view.columns[3]!.tasks[0]!.status).toBe("acceptance");
+    expect(view.columns[3]!.tasks[0]!.comments.at(-1)!.body).toBe(
+      "Ready for review",
+    );
+    expect(view.project.counts.acceptance).toBe(1);
+
+    const again = await callTool(handler, "submit_task", {
+      taskId: task.id,
+      summary: "Repeated",
+    });
+    expect(again.isError).toBe(false);
+    const repeated = again.data as {
+      deleted: boolean;
+      task: Task;
+      summary: string;
+    };
+    expect(repeated.deleted).toBe(false);
+    expect(repeated.task.status).toBe("acceptance");
+    expect(repeated.summary).toBe("Repeated");
+    expect(repeated.task.comments).toHaveLength(result.task.comments.length);
+    expect(repeated.task.updatedAt).toBe(result.task.updatedAt);
+    expect((await boardTask(handler, task.id)).status).toBe("acceptance");
 
     const withoutSummary = await created(handler, "No summary");
     await callTool(handler, "start_task", { taskId: withoutSummary.id });
-    const plain = await callTool(handler, "complete_task", {
+    const plain = await callTool(handler, "submit_task", {
       taskId: withoutSummary.id,
     });
     expect(plain.isError).toBe(false);
-    const plainResult = plain.data as { deleted: boolean; summary?: string };
-    expect(plainResult.deleted).toBe(true);
+    const plainResult = plain.data as {
+      deleted: boolean;
+      task: Task;
+      summary?: string;
+    };
+    expect(plainResult.deleted).toBe(false);
+    expect(plainResult.task.status).toBe("acceptance");
     expect(plainResult.summary).toBeUndefined();
   });
 
-  test("complete_task rejects todo and confirm tasks", async () => {
+  test("submit_task rejects todo and confirm tasks", async () => {
     const { handler } = await makeHandler();
     const todo = await created(handler, "Never started");
-    const blockedTodo = await callTool(handler, "complete_task", {
+    const blockedTodo = await callTool(handler, "submit_task", {
       taskId: todo.id,
     });
     expect(blockedTodo.isError).toBe(true);
@@ -443,12 +507,139 @@ describe("MCP task workflow", () => {
       taskId: waiting.id,
       question: "Which date?",
     });
-    const blockedConfirm = await callTool(handler, "complete_task", {
+    const blockedConfirm = await callTool(handler, "submit_task", {
       taskId: waiting.id,
     });
     expect(blockedConfirm.isError).toBe(true);
     expect(blockedConfirm.text).toContain("confirm_task");
     expect((await boardTask(handler, waiting.id)).status).toBe("confirm");
+  });
+
+  test("complete_task deletes an acceptance task only with userConfirmed: true", async () => {
+    const { handler } = await makeHandler();
+    const task = await created(handler, "Accepted work");
+    await callTool(handler, "start_task", { taskId: task.id });
+    await callTool(handler, "add_comment", {
+      taskId: task.id,
+      body: "Ready",
+    });
+    expect(
+      (await callTool(handler, "submit_task", { taskId: task.id })).isError,
+    ).toBe(false);
+
+    const missing = await callTool(handler, "complete_task", {
+      taskId: task.id,
+    });
+    expect(missing.isError).toBe(true);
+    expect(missing.text).toContain("userConfirmed");
+    expect((await boardTask(handler, task.id)).status).toBe("acceptance");
+
+    const nonBoolean = await callTool(handler, "complete_task", {
+      taskId: task.id,
+      userConfirmed: "yes",
+    });
+    expect(nonBoolean.isError).toBe(true);
+    expect(nonBoolean.text).toContain("boolean");
+
+    const declined = await callTool(handler, "complete_task", {
+      taskId: task.id,
+      userConfirmed: false,
+    });
+    expect(declined.isError).toBe(true);
+    expect(declined.text).toContain("userConfirmed");
+    const kept = await boardTask(handler, task.id);
+    expect(kept.status).toBe("acceptance");
+    expect(kept.comments).toHaveLength(1);
+
+    const completed = await callTool(handler, "complete_task", {
+      taskId: task.id,
+      userConfirmed: true,
+    });
+    expect(completed.isError).toBe(false);
+    const result = completed.data as { deleted: boolean; task: Task };
+    expect(result.deleted).toBe(true);
+    expect(result.task.id).toBe(task.id);
+    expect(result.task.status).toBe("acceptance");
+    expect(result.task.comments.at(-1)!.body).toBe("Ready");
+
+    const view = (await callTool(handler, "get_board")).data as BoardView;
+    expect(view.columns.flatMap((column) => column.tasks)).toHaveLength(0);
+
+    const again = await callTool(handler, "complete_task", {
+      taskId: task.id,
+      userConfirmed: true,
+    });
+    expect(again.isError).toBe(true);
+    expect(again.text).toContain("not found");
+  });
+
+  test("complete_task rejects todo, confirm and in-progress tasks", async () => {
+    const { handler } = await makeHandler();
+    const todo = await created(handler, "Not started");
+    const fromTodo = await callTool(handler, "complete_task", {
+      taskId: todo.id,
+      userConfirmed: true,
+    });
+    expect(fromTodo.isError).toBe(true);
+    expect((await boardTask(handler, todo.id)).status).toBe("todo");
+
+    const waiting = await created(handler, "Waiting");
+    await callTool(handler, "request_confirmation", {
+      taskId: waiting.id,
+      question: "Which date?",
+    });
+    const fromConfirm = await callTool(handler, "complete_task", {
+      taskId: waiting.id,
+      userConfirmed: true,
+    });
+    expect(fromConfirm.isError).toBe(true);
+    expect((await boardTask(handler, waiting.id)).status).toBe("confirm");
+
+    const running = await created(handler, "Running");
+    await callTool(handler, "start_task", { taskId: running.id });
+    const fromProgress = await callTool(handler, "complete_task", {
+      taskId: running.id,
+      userConfirmed: true,
+    });
+    expect(fromProgress.isError).toBe(true);
+    expect((await boardTask(handler, running.id)).status).toBe("in-progress");
+
+    const view = (await callTool(handler, "get_board")).data as BoardView;
+    expect(view.project.counts.todo).toBe(1);
+    expect(view.project.counts.confirm).toBe(1);
+    expect(view.project.counts["in-progress"]).toBe(1);
+    expect(view.project.counts.acceptance).toBe(0);
+  });
+
+  test("acceptance rejects start_task, request_confirmation and confirm_task", async () => {
+    const { handler } = await makeHandler();
+    const task = await created(handler, "Delivered");
+    await callTool(handler, "start_task", { taskId: task.id });
+    expect(
+      (await callTool(handler, "submit_task", { taskId: task.id })).isError,
+    ).toBe(false);
+
+    const start = await callTool(handler, "start_task", { taskId: task.id });
+    expect(start.isError).toBe(true);
+    const ask = await callTool(handler, "request_confirmation", {
+      taskId: task.id,
+      question: "More work?",
+    });
+    expect(ask.isError).toBe(true);
+    const confirm = await callTool(handler, "confirm_task", {
+      taskId: task.id,
+      userConfirmed: true,
+    });
+    expect(confirm.isError).toBe(true);
+    const stored = await boardTask(handler, task.id);
+    expect(stored.status).toBe("acceptance");
+    expect(stored.comments).toHaveLength(0);
+
+    const rejectedCreate = await callTool(handler, "create_task", {
+      title: "Not allowed",
+      status: "acceptance",
+    });
+    expect(rejectedCreate.isError).toBe(true);
   });
 
   test("update_task edits fields without a status", async () => {
@@ -477,7 +668,7 @@ describe("MCP task workflow", () => {
     expect((await boardTask(handler, task.id)).status).toBe("todo");
   });
 
-  test("delete_task still removes any task, including one in confirm", async () => {
+  test("delete_task still removes any task, including one in confirm or acceptance", async () => {
     const { handler } = await makeHandler();
     const open = await created(handler, "Remove me");
     const removed = await callTool(handler, "delete_task", { taskId: open.id });
@@ -494,6 +685,17 @@ describe("MCP task workflow", () => {
       taskId: waiting.id,
     });
     expect(deleted.isError).toBe(false);
+
+    const delivered = await created(handler, "Delivered to remove");
+    await callTool(handler, "start_task", { taskId: delivered.id });
+    expect(
+      (await callTool(handler, "submit_task", { taskId: delivered.id })).isError,
+    ).toBe(false);
+    const deletedDelivered = await callTool(handler, "delete_task", {
+      taskId: delivered.id,
+    });
+    expect(deletedDelivered.isError).toBe(false);
+
     const view = (await callTool(handler, "get_board")).data as BoardView;
     expect(view.columns.flatMap((column) => column.tasks)).toHaveLength(0);
   });
@@ -538,8 +740,24 @@ describe("MCP task workflow", () => {
     expect(
       (await callTool(handler, "start_task", { taskId: todo.id })).isError,
     ).toBe(false);
-    const done = await callTool(handler, "complete_task", { taskId: todo.id });
+    const done = await callTool(handler, "submit_task", { taskId: todo.id });
     expect(done.isError).toBe(false);
+    expect(await Bun.file(join(root, second!.path)).exists()).toBe(true);
+    expect((await readClipboardAssetManifest(root)).length).toBe(1);
+
+    const unconfirmed = await callTool(handler, "complete_task", {
+      taskId: todo.id,
+    });
+    expect(unconfirmed.isError).toBe(true);
+    expect(await Bun.file(join(root, second!.path)).exists()).toBe(true);
+
+    const deletedDelivered = await callTool(handler, "complete_task", {
+      taskId: todo.id,
+      userConfirmed: true,
+    });
+    expect(deletedDelivered.isError).toBe(false);
+    const removal = deletedDelivered.data as { deleted: boolean };
+    expect(removal.deleted).toBe(true);
     expect(await Bun.file(join(root, second!.path)).exists()).toBe(false);
     expect(await readClipboardAssetManifest(root)).toEqual([]);
 

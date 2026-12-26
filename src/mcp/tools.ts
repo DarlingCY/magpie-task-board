@@ -35,7 +35,10 @@ const TASK_ID_SCHEMA = {
 };
 
 const CONFIRM_GATE_NOTE =
-  "`confirm` is a gate for a human decision, never a done state: while a task waits there you can still read it with get_board, add comments with add_comment and edit its fields with update_task; it leaves confirm only through confirm_task with userConfirmed: true, which moves it back to todo — start_task then enters the work.";
+  "`confirm` is a gate for a human decision, never a done state: get_board, add_comment and update_task still work there, and only confirm_task with userConfirmed: true moves it back to todo.";
+
+const INTENT_TOOLS_NOTE =
+  "Statuses change only through start_task, request_confirmation, confirm_task, submit_task and complete_task.";
 
 function textArg(args: Args, key: string, label = key): string {
   const value = args[key];
@@ -51,6 +54,26 @@ function optionalBoolean(value: unknown, label: string): boolean | undefined {
     throw new BoardError("invalid", `${label} must be a boolean.`);
   }
   return value;
+}
+
+function requiredUserConfirmed(args: Args): true {
+  const value = args.userConfirmed;
+  if (value === undefined || value === null) {
+    throw new BoardError(
+      "invalid",
+      "complete_task requires `userConfirmed`: set it to true only after the user explicitly accepts the delivered task; never assume acceptance.",
+    );
+  }
+  if (typeof value !== "boolean") {
+    throw new BoardError("invalid", "userConfirmed must be a boolean.");
+  }
+  if (!value) {
+    throw new BoardError(
+      "invalid",
+      "complete_task requires `userConfirmed: true` from the user's acceptance; never complete a task on your own.",
+    );
+  }
+  return true;
 }
 
 function optionalText(args: Args, key: string): string | undefined {
@@ -84,7 +107,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "get_board",
       title: "Read a board",
       description:
-        "Read one project's board with tasks grouped into Awaiting Confirmation (blocked on a human decision), To Do, and In Progress, including comments. Reading is always allowed, including for tasks in confirm.",
+        "Read one project's board grouped into Awaiting Confirmation, To Do, In Progress and Awaiting Acceptance (待验收), including comments. Reading is always allowed.",
       inputSchema: {
         type: "object",
         properties: { project: PROJECT_SCHEMA },
@@ -127,7 +150,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "create_task",
       title: "Create a task",
       description:
-        "Add a task to a board. New tasks always land in To Do (`todo`); statuses are changed by start_task, request_confirmation, confirm_task and complete_task, never set directly.",
+        `Add a task to a board. New tasks always land in To Do (\`todo\`); ${INTENT_TOOLS_NOTE}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -159,7 +182,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "update_task",
       title: "Update a task",
       description:
-        "Edit a task's title, description or priority. Omitted fields stay unchanged. Status is not editable here: use start_task, request_confirmation, confirm_task or complete_task. Field edits are allowed while a task waits in confirm.",
+        `Edit a task's title, description or priority. Omitted fields stay unchanged. Status is not editable here. ${INTENT_TOOLS_NOTE} Field edits still work while a task waits in confirm or acceptance.`,
       inputSchema: {
         type: "object",
         properties: {
@@ -177,7 +200,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
         rejectStatusArgument(
           "update_task",
           args,
-          "statuses change only through start_task, request_confirmation, confirm_task and complete_task.",
+          INTENT_TOOLS_NOTE,
         );
         return service.updateTask(
           readProjectReference(args.project),
@@ -190,7 +213,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "delete_task",
       title: "Delete a task",
       description:
-        "Permanently remove a task and its comments from the board. Use it when the user asks to remove a task; delivered work is completed with complete_task instead (the board keeps no Done column).",
+        `Delete a task and its comments, whatever its column. Managed screenshots are removed only when this was their last reference; screenshots still used elsewhere stay. Use only when the user explicitly asks to delete a task; this is distinct from complete_task, which deletes delivered work only after the user accepts it in acceptance. ${INTENT_TOOLS_NOTE}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -213,7 +236,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "add_comment",
       title: "Add a comment",
       description:
-        "Append a comment to a task. Allowed while a task waits in confirm (e.g. to record the user's answer or analysis).",
+        "Append a comment to a task. Allowed in any column, including confirm and acceptance.",
       inputSchema: {
         type: "object",
         properties: {
@@ -236,7 +259,9 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "start_task",
       title: "Start a task",
       description:
-        "Enter work on a task: todo -> in-progress; calling it on an in-progress task returns it unchanged. A task in confirm is rejected: the user must confirm the pending question first — confirm_task moves the task back to todo, then start_task begins the work. " +
+        "Enter work on a task: todo -> in-progress (no-op when already in-progress). Rejects tasks in confirm (confirm_task first) and acceptance (delivered work; only the user can return it to in-progress on the board). " +
+        INTENT_TOOLS_NOTE +
+        " " +
         CONFIRM_GATE_NOTE,
       inputSchema: {
         type: "object",
@@ -269,8 +294,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "request_confirmation",
       title: "Request a user decision",
       description:
-        "Ask the user to decide: todo/in-progress -> confirm (a task already in confirm stays there and gets the new question as a comment). `question` is required and is recorded as a comment on the task: state the concrete question or options the user must answer. Use it only when blocked on that decision, never for finished work. " +
-        CONFIRM_GATE_NOTE,
+        `Ask the user to decide: todo/in-progress -> confirm (a task already in confirm gets the new question as a comment). \`question\` is required and recorded as a comment: state the concrete question or options the user must answer. Use it only when blocked on a decision, never for finished work (use submit_task); rejects tasks in acceptance. ${INTENT_TOOLS_NOTE}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -301,7 +325,7 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
       name: "confirm_task",
       title: "Confirm a task and move it to To Do",
       description:
-        "Resolve a pending human decision: confirm -> todo. Set userConfirmed: true only after the user actually answered the pending question; the optional comment records their answer. start_task then enters the work.",
+        `Resolve a pending human decision: confirm -> todo. Set userConfirmed: true only after the user actually answered the pending question; the optional comment records their answer. start_task then enters work; submit_task delivers finished work. Rejected for tasks not in confirm (including acceptance). ${INTENT_TOOLS_NOTE}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -333,10 +357,10 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
         ),
     },
     {
-      name: "complete_task",
-      title: "Complete a task",
+      name: "submit_task",
+      title: "Submit delivered work",
       description:
-        "Deliver a task: an in-progress task is DELETED from the board, because there is no Done column and completed work is not kept. Only works from in-progress: a todo task must be started first with start_task, and a task in confirm must wait for the user's decision — confirm_task moves it to todo, then start_task, then complete_task. The optional `summary` is echoed in the result only and is not stored.",
+        `Deliver finished work for acceptance: in-progress -> acceptance (待验收, Awaiting Acceptance); the task, its comments and screenshots are kept on the board. Calling it again in acceptance changes nothing. The optional \`summary\` is echoed in the result only and is never stored. Rejects todo (start it first) and confirm (confirm_task first). ${INTENT_TOOLS_NOTE}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -345,22 +369,58 @@ export function createTools(service: TaskBoardService): ToolDefinition[] {
           summary: {
             type: "string",
             description:
-              "Optional completion summary, echoed back in the result only; never stored on the board.",
+              "Optional delivery summary, echoed back in the result only; never stored on the board.",
           },
         },
         required: ["taskId"],
         additionalProperties: false,
       },
-      annotations: { destructiveHint: true, openWorldHint: false },
+      annotations: {
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       handler: async (args) => {
-        const task = await service.completeTask(
+        const task = await service.submitTask(
           readProjectReference(args.project),
           textArg(args, "taskId"),
         );
         const summary = optionalText(args, "summary");
         return summary === undefined
-          ? { deleted: true, task }
-          : { deleted: true, task, summary };
+          ? { deleted: false, task }
+          : { deleted: false, task, summary };
+      },
+    },
+    {
+      name: "complete_task",
+      title: "Complete an accepted task",
+      description:
+        `Finish a task the user has accepted in acceptance (待验收): deletes the task and its comments from the board and returns the removed task with \`deleted: true\`. Requires \`userConfirmed: true\` only after the user explicitly accepts the delivered work; never assume acceptance. Rejects todo, confirm and in-progress, and rejects missing or false confirmation. Managed screenshots are removed only when this was their last reference. Use submit_task to deliver work for acceptance; delete_task is only when the user explicitly asks to delete a task. ${INTENT_TOOLS_NOTE}`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          project: PROJECT_SCHEMA,
+          taskId: TASK_ID_SCHEMA,
+          userConfirmed: {
+            type: "boolean",
+            description:
+              "True only after the user explicitly accepts the delivered task in acceptance; required. Never set it on your own.",
+          },
+        },
+        required: ["taskId", "userConfirmed"],
+        additionalProperties: false,
+      },
+      annotations: {
+        destructiveHint: true,
+        openWorldHint: false,
+      },
+      handler: async (args) => {
+        const task = await service.completeTask(
+          readProjectReference(args.project),
+          textArg(args, "taskId"),
+          { userConfirmed: requiredUserConfirmed(args) },
+        );
+        return { deleted: true, task };
       },
     },
   ];

@@ -4,6 +4,7 @@ import {
   parseBoard,
   parseBoardTitle,
   serializeBoard,
+  summarizeBoard,
 } from "../src/core/markdown.ts";
 
 const NOW = "2026-12-08T12:00:00.000Z";
@@ -125,9 +126,70 @@ Gone forever.
     expect(board.tasks.map((task) => task.status)).toEqual(["confirm", "todo"]);
   });
 
-  test("round-trips to identical parsed data", () => {
+  test("parses Awaiting Acceptance and its aliases", () => {
+    for (const heading of [
+      "Awaiting Acceptance",
+      "Acceptance",
+      "Needs Acceptance",
+      "Pending Acceptance",
+      "待验收",
+    ]) {
+      const board = parseBoard(`## ${heading}\n\n### Delivered\n`, { now: NOW });
+      expect(board.tasks[0]!.status).toBe("acceptance");
+    }
+  });
+
+  test("parses Chinese column headings and writes the acceptance column last", () => {
+    const board = parseBoard(`# 中文看板
+## 待确认
+### A
+## 待办
+### B
+## 处理中
+### C
+## 待验收
+### D
+- priority: high
+
+等待用户验收。
+
+#### Comments
+- **2026-12-01T10:00:00.000Z** — Ready
+`, { now: NOW });
+    expect(board.tasks.map((task) => [task.title, task.status])).toEqual([
+      ["A", "confirm"],
+      ["B", "todo"],
+      ["C", "in-progress"],
+      ["D", "acceptance"],
+    ]);
+    expect(
+      parseBoard("## 进行中\n\n### E\n", { now: NOW }).tasks[0]!.status,
+    ).toBe("in-progress");
+
+    const rendered = serializeBoard(board);
+    expect([...rendered.matchAll(/^## (.+)$/gm)].map((match) => match[1])).toEqual([
+      "Awaiting Confirmation",
+      "To Do",
+      "In Progress",
+      "Awaiting Acceptance",
+    ]);
+    expect(rendered).not.toContain("## 待验收");
+    const again = parseBoard(rendered, { now: NOW });
+    expect(again).toEqual(board);
+    expect(again.tasks[3]!.description).toBe("等待用户验收。");
+    expect(again.tasks[3]!.comments[0]!.body).toBe("Ready");
+    expect(summarizeBoard(again).counts).toEqual({
+      confirm: 1,
+      todo: 1,
+      "in-progress": 1,
+      acceptance: 1,
+    });
+  });
+
+  test("adds an empty acceptance column without changing existing tasks", () => {
     const board = parseBoard(SAMPLE, { now: NOW });
     const rendered = serializeBoard(board);
+    expect(rendered).toContain("## Awaiting Acceptance\n");
     expect(parseBoard(rendered, { now: NOW })).toEqual(board);
     expect(rendered.endsWith("\n")).toBe(true);
     expect(rendered).not.toContain("status:");
@@ -266,10 +328,10 @@ No id line.
     expect(parseBoard(rendered, { now: NOW })).toEqual(board);
   });
 
-  test("creates and renders an empty board with all three columns", () => {
+  test("creates and renders an empty board with all four columns", () => {
     const rendered = serializeBoard(createEmptyBoard("Empty"));
     expect(rendered).toBe(
-      "# Empty\n\n## Awaiting Confirmation\n\n## To Do\n\n## In Progress\n",
+      "# Empty\n\n## Awaiting Confirmation\n\n## To Do\n\n## In Progress\n\n## Awaiting Acceptance\n",
     );
     expect(parseBoard(rendered).tasks).toEqual([]);
   });

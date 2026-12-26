@@ -516,12 +516,20 @@ describe("HTTP board UI server", () => {
     );
     expect(board.data.exists).toBe(true);
     expect(board.data.columns[0]!.tasks[0]!.comments).toHaveLength(1);
+    expect(board.data.columns.map((column) => column.status)).toEqual([
+      "confirm",
+      "todo",
+      "in-progress",
+      "acceptance",
+    ]);
     expect(board.data.columns.map((column) => column.label)).toEqual([
       "Awaiting Confirmation",
       "To Do",
       "In Progress",
+      "Awaiting Acceptance",
     ]);
     expect(board.data.project.counts.confirm).toBe(1);
+    expect(board.data.project.counts.acceptance).toBe(0);
     expect(
       await Bun.file(join(website, "TaskBoard.md")).text(),
     ).toContain("Ready for review");
@@ -585,13 +593,15 @@ describe("HTTP board UI server", () => {
     expect(toConfirm.status).toBe(200);
     expect(toConfirm.data.status).toBe("confirm");
 
-    const moveToInProgress = await request<{ error: string }>(
-      server,
-      `/api/tasks/${task.id}/move?project=website`,
-      { method: "POST", body: { status: "in-progress" } },
-    );
-    expect(moveToInProgress.status).toBe(400);
-    expect(moveToInProgress.data.error).toContain("只能转为待办");
+    for (const status of ["in-progress", "acceptance"] as const) {
+      const moveRejected = await request<{ error: string }>(
+        server,
+        `/api/tasks/${task.id}/move?project=website`,
+        { method: "POST", body: { status } },
+      );
+      expect(moveRejected.status).toBe(400);
+      expect(moveRejected.data.error).toContain("只能转为待办");
+    }
 
     const moveToTodo = await request<Task>(
       server,
@@ -609,13 +619,15 @@ describe("HTTP board UI server", () => {
     expect(backToConfirm.status).toBe(200);
     expect(backToConfirm.data.status).toBe("confirm");
 
-    const patchToInProgress = await request<{ error: string }>(
-      server,
-      `/api/tasks/${task.id}?project=website`,
-      { method: "PATCH", body: { status: "in-progress" } },
-    );
-    expect(patchToInProgress.status).toBe(400);
-    expect(patchToInProgress.data.error).toContain("只能转为待办");
+    for (const status of ["in-progress", "acceptance"] as const) {
+      const patchRejected = await request<{ error: string }>(
+        server,
+        `/api/tasks/${task.id}?project=website`,
+        { method: "PATCH", body: { status } },
+      );
+      expect(patchRejected.status).toBe(400);
+      expect(patchRejected.data.error).toContain("只能转为待办");
+    }
 
     const patchToTodo = await request<Task>(
       server,
@@ -626,6 +638,68 @@ describe("HTTP board UI server", () => {
     expect(patchToTodo.data.status).toBe("todo");
   });
 
+  test("enforces the acceptance flow over HTTP", async () => {
+    const { base, server } = await makeServer();
+    const website = join(base, "website");
+    await addProject(server, website, "Website");
+    const taskUrl = "/api/tasks?project=website";
+    const taskPath = (id: string) => `/api/tasks/${id}?project=website`;
+    const movePath = (id: string) => `/api/tasks/${id}/move?project=website`;
+    const call = (method: string, path: string, body?: Record<string, unknown>) =>
+      request<Task>(server, path, { method, body });
+    const inProgress = async (title: string) =>
+      (await call("POST", taskUrl, { title, status: "in-progress" })).data;
+
+    const direct = await call("POST", taskUrl, {
+      title: "Direct",
+      status: "acceptance",
+    });
+    expect(direct.status).toBe(400);
+
+    const todo = (await call("POST", taskUrl, { title: "Todo" })).data;
+    const acceptance = { status: "acceptance" };
+    expect((await call("POST", movePath(todo.id), acceptance)).status).toBe(400);
+    expect((await call("PATCH", taskPath(todo.id), acceptance)).status).toBe(400);
+
+    const doing = await inProgress("Doing");
+    const moved = await call("POST", movePath(doing.id), { status: "acceptance" });
+    expect(moved.status).toBe(200);
+    expect(moved.data.status).toBe("acceptance");
+
+    const second = await inProgress("Second");
+    const edited = await call("PATCH", taskPath(second.id), {
+      title: "Second edited",
+      status: "acceptance",
+    });
+    expect(edited.status).toBe(200);
+    expect(edited.data.status).toBe("acceptance");
+
+    const reordered = await call("POST", movePath(second.id), {
+      status: "acceptance",
+      position: 0,
+    });
+    expect(reordered.status).toBe(200);
+    const board = await request<BoardView>(server, "/api/board?project=website");
+    expect(board.data.columns[3]!.tasks.map((task) => task.id)).toEqual([
+      second.id,
+      doing.id,
+    ]);
+
+    const kept = await call("PATCH", taskPath(second.id), {
+      status: "acceptance",
+      priority: "high",
+    });
+    expect(kept.status).toBe(200);
+    expect(kept.data.status).toBe("acceptance");
+    expect(kept.data.priority).toBe("high");
+
+    const returned = await call("POST", movePath(second.id), {
+      status: "in-progress",
+    });
+    expect(returned.status).toBe(200);
+    expect(returned.data.status).toBe("in-progress");
+  });
+
   test("uses the only project when a request omits the project", async () => {
     const folder = await tempDir();
     dirs.push(folder);
@@ -634,7 +708,7 @@ describe("HTTP board UI server", () => {
     const board = await request<BoardView>(server, "/api/board");
     expect(board.status).toBe(200);
     expect(board.data.exists).toBe(false);
-    expect(board.data.columns).toHaveLength(3);
+    expect(board.data.columns).toHaveLength(4);
 
     const task = await request<Task>(server, "/api/tasks", {
       method: "POST",
@@ -688,6 +762,7 @@ describe("HTTP board UI server", () => {
       "confirm",
       "todo",
       "in-progress",
+      "acceptance",
     ]);
     expect(
       all.data.columns.flatMap((column) =>
@@ -729,6 +804,7 @@ describe("HTTP board UI server", () => {
       "confirm",
       "todo",
       "in-progress",
+      "acceptance",
     ]);
     expect(board.data.columns[1]!.tasks.map((task) => task.id)).toEqual(["TASK-1"]);
   });

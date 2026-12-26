@@ -360,6 +360,7 @@ export function summarizeBoard(board: Board): {
     confirm: 0,
     todo: 0,
     "in-progress": 0,
+    acceptance: 0,
   };
   for (const task of board.tasks) counts[task.status] += 1;
   return { title: board.title, counts, total: board.tasks.length };

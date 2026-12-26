@@ -31,6 +31,9 @@ describe("ProjectRegistry", () => {
     await store.init("Stock Board");
     await store.createTask({ title: "One" });
     await store.createTask({ title: "Two", status: "confirm" });
+    const third = await store.createTask({ title: "Three" });
+    await store.moveTask(third.id, "in-progress");
+    await store.moveTask(third.id, "acceptance");
 
     const project = await registry.add(folder);
     expect(project.id).toBe("stock-agent");
@@ -41,7 +44,8 @@ describe("ProjectRegistry", () => {
       confirm: 1,
       todo: 1,
       "in-progress": 0,
-      total: 2,
+      acceptance: 1,
+      total: 3,
     });
 
     const projects = await registry.list();
@@ -63,6 +67,7 @@ describe("ProjectRegistry", () => {
       confirm: 0,
       todo: 1,
       "in-progress": 0,
+      acceptance: 0,
       total: 1,
     });
 

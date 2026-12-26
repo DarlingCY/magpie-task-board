@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { planTransition } from "../src/core/workflow.ts";
 import { BoardError } from "../src/core/types.ts";
+import { planTransition } from "../src/core/workflow.ts";
 
-type Status = "confirm" | "todo" | "in-progress";
-type Action = "start" | "request_confirmation" | "confirm" | "complete";
+type Status = "confirm" | "todo" | "in-progress" | "acceptance";
+type Action = "start" | "submit" | "request_confirmation" | "confirm" | "complete";
 
 function planError(
   current: Status,
@@ -41,6 +41,25 @@ describe("planTransition", () => {
     ).toContain("confirm_task");
   });
 
+  test("start rejects a task awaiting acceptance and points at the board", () => {
+    const blocked = planError("acceptance", "start");
+    expect(blocked.message).toContain("acceptance");
+    expect(blocked.message).toContain("board");
+    expect(blocked.message).toContain("in-progress");
+  });
+
+  test("submit sends in-progress work to acceptance and is a no-op there", () => {
+    expect(planTransition("in-progress", "submit")).toEqual({
+      status: "acceptance",
+    });
+    expect(planTransition("acceptance", "submit")).toEqual({});
+  });
+
+  test("submit rejects todo and confirm tasks with the next step", () => {
+    expect(planError("todo", "submit").message).toContain("start_task");
+    expect(planError("confirm", "submit").message).toContain("confirm_task");
+  });
+
   test("confirm requires the user's confirmation", () => {
     const missing = planError("confirm", "confirm");
     expect(missing.message).toContain("userConfirmed");
@@ -62,8 +81,8 @@ describe("planTransition", () => {
     ).toEqual({ status: "todo", comment: "继续执行" });
   });
 
-  test("confirm rejects todo and in-progress tasks", () => {
-    for (const current of ["todo", "in-progress"] as const) {
+  test("confirm rejects todo, in-progress and acceptance tasks", () => {
+    for (const current of ["todo", "in-progress", "acceptance"] as const) {
       const error = planError(current, "confirm", { userConfirmed: true });
       expect(error.message).toContain("confirm");
     }
@@ -100,17 +119,44 @@ describe("planTransition", () => {
     ).toEqual({ comment: "Still on Friday?" });
   });
 
-  test("complete deletes an in-progress task", () => {
-    expect(planTransition("in-progress", "complete")).toEqual({ delete: true });
+  test("request_confirmation rejects a task awaiting acceptance and points at the board", () => {
+    const error = planError("acceptance", "request_confirmation", {
+      question: "Ship on Friday?",
+    });
+    expect(error.message).toContain("acceptance");
+    expect(error.message).toContain("board");
+    expect(error.message).toContain("in-progress");
+  });
+
+  test("complete deletes an acceptance task only after the user accepted it", () => {
+    expect(
+      planTransition("acceptance", "complete", { userConfirmed: true }),
+    ).toEqual({ delete: true });
+  });
+
+  test("complete without the user's acceptance is rejected", () => {
+    for (const context of [{}, { userConfirmed: false }]) {
+      const error = planError("acceptance", "complete", context);
+      expect(error.message).toContain("userConfirmed");
+      expect(error.message).toContain("acceptance");
+    }
+  });
+
+  test("complete rejects in-progress tasks and points at submit_task", () => {
+    const error = planError("in-progress", "complete", { userConfirmed: true });
+    expect(error.message).toContain("submit_task");
+    expect(error.message).toContain("acceptance");
   });
 
   test("complete rejects a task that was never started", () => {
-    const error = planError("todo", "complete");
+    const error = planError("todo", "complete", { userConfirmed: true });
     expect(error.message).toContain("start_task");
+    expect(error.message).toContain("submit_task");
   });
 
   test("complete rejects a task waiting in confirm and points at confirm_task", () => {
-    const error = planError("confirm", "complete");
+    const error = planError("confirm", "complete", { userConfirmed: true });
     expect(error.message).toContain("confirm_task");
+    expect(error.message).toContain("acceptance");
   });
 });

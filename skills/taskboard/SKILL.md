@@ -1,6 +1,6 @@
 ---
 name: taskboard
-description: Read and update a project's TaskBoard.md task board (待确认 / 待办 / 进行中 with comments) through the taskboard MCP tools. Use when the user asks what is planned or in progress, wants a task added, started, finished, blocked on a decision, or removed, or wants a comment recorded on a task.
+description: Read and update a project's TaskBoard.md task board (待确认 / 待办 / 进行中 / 待验收 with comments) through the taskboard MCP tools. Use when the user asks what is planned or in progress, wants a task added, started, delivered for acceptance, confirmed, completed after acceptance, blocked on a decision, or removed, or wants a comment recorded on a task.
 ---
 
 # Task board
@@ -15,22 +15,30 @@ Agents express **intent**; the program performs the transition. You never write
 a status:
 
 - `create_task` and `update_task` have no `status` argument, and `move_task` no
-  longer exists. Use `start_task`, `request_confirmation`, `confirm_task`, and
-  `complete_task`.
-- Finished work is NEVER 待确认 (`confirm`). There is no Done column: when a
-  task is delivered, call `complete_task`, which removes it.
+  longer exists. Use the five intent tools `start_task`,
+  `request_confirmation`, `confirm_task`, `submit_task`, and `complete_task`.
+- Finished work is NEVER 待确认 (`confirm`). When a task is delivered, call
+  `submit_task`: it moves the task to 待验收 (`acceptance`, Awaiting
+  Acceptance) and keeps the task, its comments and its screenshots on the
+  board for the user to accept.
 - 待确认 is only for a task **blocked on a human decision** before it can
   continue. `request_confirmation` requires `question` (the concrete question
   the human must answer) and records it as a comment. If you cannot write that
   question, the task does not belong in 待确认.
 - Never request confirmation because you are done with a task, want a review,
-  or want the user to look at it. Finish it with `complete_task`, or leave it in
+  or want the user to look at it. Deliver it with `submit_task`, or leave it in
   进行中 and tell the user in the conversation.
+- `complete_task` only after the user explicitly accepts delivered work in
+  待验收: it deletes the task and its comments from the board. Set
+  `userConfirmed: true` only then; never assume acceptance.
+- `delete_task` is only for when the user explicitly asks to delete a task,
+  independent of acceptance. Delivered work stays on the board in 待验收 until
+  the user accepts it and you call `complete_task`.
 
 ## Find the board
 
 - `list_projects` returns the registered project folders and their task
-  counts (`confirm`, `todo`, `in-progress`, `total`).
+  counts (`confirm`, `todo`, `in-progress`, `acceptance`, `total`).
 - Pass `project` to address a board other than the default: a project id from
   `list_projects`, an exact project name, a registered folder, or a path to a
   `TaskBoard.md`.
@@ -43,28 +51,33 @@ a status:
 
 ## Tools
 
-The server has eleven tools: `list_projects`, `get_board`, `create_project`,
-`create_task`, `update_task`, `add_comment`, `delete_task`, and the four intent
-tools `start_task`, `request_confirmation`, `confirm_task`, `complete_task`.
+The server has twelve tools: `list_projects`, `get_board`, `create_project`,
+`create_task`, `update_task`, `add_comment`, `delete_task`, and the five intent
+tools `start_task`, `request_confirmation`, `confirm_task`, `submit_task`,
+`complete_task`.
 
-- Read: `get_board` returns the three columns (`confirm`, `todo`,
-  `in-progress`) with ids, priority, descriptions, and comments.
-- Add: `create_task` (title required; a new task always lands in 待办).
+- Read: `get_board` returns the four columns (`confirm`, `todo`,
+  `in-progress`, `acceptance`) with ids, priority, descriptions, and comments.
+- Add: `create_task` (title required; a new task always lands in 待办; tasks
+  cannot be created in 待验收).
 - Edit: `update_task` changes title, description, or priority, nothing else.
   Omitted fields stay unchanged.
 - Comments: `add_comment` (append-only for you; the user removes comments on
   the board).
-- Remove: `delete_task` deletes the task and its comments. Use it when the user
-  asks to drop a task; delivered work goes through `complete_task` instead.
+- Remove: `delete_task` deletes the task and its comments. Use it only when the
+  user explicitly asks to delete a task; delivered work goes through
+  `submit_task` to 待验收 and stays there until the user accepts it, when
+  `complete_task` removes it.
 
 ## Intent and transitions
 
 | Call | Transition |
 | --- | --- |
-| `start_task` | 待办 → 进行中. On a task already in 进行中 it is a no-op and returns the task. |
-| `request_confirmation` (`question` required) | 待办 / 进行中 → 待确认; a task already in 待确认 stays there. The question is recorded as a comment. |
-| `confirm_task` (`userConfirmed: true` required; `comment` optional) | 待确认 → 待办, only after the user actually answered the pending question; the optional comment records the user's answer. Only applies to a task in 待确认. |
-| `complete_task` (`summary` optional) | 进行中 → the task is deleted; `summary` is only echoed back in the result. Rejected from 待办 (start it first) and from 待确认 (confirm it with `confirm_task`, then start it). |
+| `start_task` | 待办 → 进行中. On a task already in 进行中 it is a no-op and returns the task. Rejected in 待确认 and 待验收. |
+| `request_confirmation` (`question` required) | 待办 / 进行中 → 待确认; a task already in 待确认 stays there. The question is recorded as a comment. Rejected in 待验收. |
+| `confirm_task` (`userConfirmed: true` required; `comment` optional) | 待确认 → 待办, only after the user actually answered the pending question; the optional comment records the user's answer. Only applies to a task in 待确认; rejected in 待办, 进行中 and 待验收. |
+| `submit_task` (`summary` optional) | 进行中 → 待验收 (`acceptance`); the task, its comments and screenshots are kept, and `summary` is only echoed back in the result. Calling it again on a task already in 待验收 leaves it unchanged. Rejected from 待办 (start it first) and from 待确认 (confirm it with `confirm_task`, then start it). |
+| `complete_task` (`userConfirmed: true` required) | 待验收 → removed: deletes the task and its comments and returns `{ deleted: true, task }`. Only after the user explicitly accepts the delivered work; never assume acceptance. Managed screenshots are removed only when this was their last reference. Rejected in 待办, 待确认 and 进行中, and when confirmation is missing or false. |
 
 - `start_task` on a 待确认 task is an error pointing at `confirm_task`: the
   task is waiting for the user, not for you. `start_task` no longer takes
@@ -74,8 +87,15 @@ tools `start_task`, `request_confirmation`, `confirm_task`, `complete_task`.
   Call `confirm_task` with `userConfirmed: true` (its optional comment records
   the user's answer); the task returns to 待办, and `start_task` resumes it in
   进行中. Never assert `userConfirmed` on your own.
-- `complete_task` is how delivered work leaves the board; there is no column
-  that keeps it. Report the delivery in the conversation.
+- A task in 待验收 is delivered work waiting for the user: repeating
+  `submit_task` is a no-op, while `start_task`, `request_confirmation` and
+  `confirm_task` are rejected. Only the user can move it back to 进行中 on the
+  board; leave it there and report the delivery in the conversation.
+- `complete_task` is the acceptance sign-off: it removes a 待验收 task from
+  the board only with `userConfirmed: true` after the user explicitly accepts,
+  and it deletes the task with its comments (managed screenshots only when this
+  was their last reference). Never call it to deliver work; that is
+  `submit_task`.
 
 ## 待确认 does not lock the task
 
@@ -93,25 +113,32 @@ above).
   review/sign off" state.
 - `todo` (待办) is ready work nobody has started; `in-progress` (进行中) is
   being worked on now.
-- There is no Done column and completed data is not kept. When a task's work is
-  finished and delivered, call `complete_task` — do not leave it in 进行中 and
-  do not park it in 待确认.
-- Normal flow: 待办 → 进行中 → `complete_task` (removed). A blocker sends it
-  进行中 → 待确认 → (the user confirms) → `confirm_task` → 待办 →
-  `start_task` → 进行中.
-- Do not delete tasks the user still needs; ask if removal is unclear.
+- `acceptance` (待验收, Awaiting Acceptance) keeps delivered work for the user
+  to accept. The task, its comments and screenshots are kept; the user may
+  move it back to 进行中 on the board, and on the web board a task can enter
+  待验收 only from 进行中 (new tasks cannot be created there). Once the user
+  accepts it, `complete_task` with `userConfirmed: true` deletes the task.
+- When a task's work is finished and delivered, call `submit_task` — do not
+  leave it in 进行中 and do not park it in 待确认.
+- Normal flow: 待办 → 进行中 → `submit_task` → 待验收 → (the user accepts) →
+  `complete_task` (deleted). A blocker sends it 进行中 → 待确认 → (the user
+  confirms) → `confirm_task` → 待办 → `start_task` → 进行中.
+- `delete_task` only when the user explicitly asks to delete a task;
+  `complete_task` only after the user accepts delivered work. Do not delete
+  tasks the user still needs.
 
 ## Conventions
 
 - Keep ids as written; never invent or rewrite `id`, `created`, or `updated`.
-- Columns are `confirm`, `todo`, and `in-progress`, in that order; the headings
-  `## Awaiting Confirmation`, `## To Do`, and `## In Progress` are
-  authoritative. New tasks default to `todo`.
+- Columns are `confirm`, `todo`, `in-progress`, and `acceptance`, in that
+  order; the headings `## Awaiting Confirmation`, `## To Do`,
+  `## In Progress`, and `## Awaiting Acceptance` are authoritative. New tasks
+  default to `todo`.
 - Do not hand-edit `#### Comments`; use the tools so ids and timestamps stay
   consistent.
 - Add a short comment when you start a task or have something to report;
   `request_confirmation` records its own question for you.
 - `TaskBoard.md` belongs to the project; keep edits scoped to the requested task
   and leave unrelated lines alone.
-- There is no Done column: a legacy `## Done` / `## Completed` section is
-  deleted by the one-time board migration, so never write one.
+- There is no Done column: never write one. A legacy `## Done` / `## Completed`
+  section is handled by the one-time board migration.
